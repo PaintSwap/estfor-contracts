@@ -155,6 +155,17 @@ contract ItemNFTTest is EstforTest {
     assertEq(itemNFT.totalSupply(BRONZE_ARMOR), 1);
   }
 
+  function testZeroAmountBurnBatchDoesNotDecreaseTotalSupply() public {
+    itemNFT.mint(ALICE, BRONZE_AXE, 1);
+    itemNFT.mint(ALICE, BRONZE_ARMOR, 1);
+    itemNFT.mint(ALICE, IRON_AXE, 1);
+
+    vm.prank(BOB);
+    itemNFT.burnBatch(BOB, _uints(65_000, 65_000), _uints(0, 0));
+
+    assertEq(itemNFT.totalSupply(), 3);
+  }
+
   function testAirdrop() public {
     itemNFT.airdrop(_addresses(address(this), ALICE), BRONZE_AXE, _uints(1, 2));
     assertEq(itemNFT.balanceOf(address(this), BRONZE_AXE), 1);

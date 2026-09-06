@@ -186,7 +186,7 @@ contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IER
     uint256 totalSupplyDelta;
     for (uint256 i = 0; i < ids.length; ++i) {
       uint256 newBalance = _itemInfos[ids[i]].balance - amounts[i];
-      if (newBalance == 0) {
+      if (newBalance == 0 && amounts[i] != 0) {
         ++totalSupplyDelta;
       }
       _itemInfos[ids[i]].balance = uint216(newBalance);
