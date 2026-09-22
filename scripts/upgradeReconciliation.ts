@@ -13,6 +13,7 @@ import {
 } from "./deploymentArtifacts"
 import type {ContractKind, ContractName, DeploymentRegistry} from "./deploymentRegistry"
 import {PLAYERS_IMPLEMENTATIONS} from "./deploymentSlots"
+import {codeSizeLimitArguments} from "./reconciliation"
 import type {ReconciliationOperation} from "./reconciliation"
 
 const upgradeInterface = new Interface([
@@ -682,6 +683,7 @@ export async function deployUpgradeCandidates(
         "--slow",
         "--non-interactive",
         ...artifacts.forgeBuildOptions,
+        ...codeSizeLimitArguments(deployment.chainId),
       ])
       appendFileSync(
         resolve(outputRoot, `candidate-${candidate.contractName}-foundry.log`),

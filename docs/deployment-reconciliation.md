@@ -3,18 +3,18 @@
 Use one command to inspect and manage an existing deployment:
 
 ```text
-pnpm deployment:sync -- --deployment <deployment-id>
+pnpm deployment:sync --deployment <deployment-id>
 ```
 
 The command loads `.env` before it reads configuration.
 
 ## Modes
 
-| Mode                    | Purpose                                                                                            |
-| ----------------------- | -------------------------------------------------------------------------------------------------- |
-| No mode option          | Refresh tracked chain state, create a plan, and simulate it. This mode does not send transactions. |
-| `--apply --plan <path>` | Validate a reviewed plan, deploy required code, and submit Safe proposals.                         |
-| `--resume <run-id>`     | Read transaction and Safe status, then create a plan for unproposed work.                          |
+| Mode                    | Purpose                                                                                                |
+| ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| No mode option          | Refresh tracked chain state, create a plan, and simulate it. This mode does not send transactions.     |
+| `--apply --plan <path>` | Validate a reviewed plan, deploy required code, and submit Safe proposals.                             |
+| `--resume <run-id>`     | Read transaction and Safe status, write a remainder plan, and report whether managed state is aligned. |
 
 Use `--allow-removals` to permit planned removals. Limit options reject plans that contain too many changes or too much value change.
 
@@ -45,6 +45,10 @@ Edits to settlement-time configuration can affect pending gameplay. Review these
 | `SAFE_API_KEY`           | Submit or read Safe proposals during apply and resume modes.                                                                                  |
 
 Do not put secrets in a plan or a tracked deployment file.
+
+## Sonic Brio code-size limit
+
+For Sonic (chain ID 146), reconciliation automatically passes `--code-size-limit 49152` to Forge when apply deploys candidate code and to the shared Anvil fork configuration used for simulation. This is the Brio runtime limit. No code-size environment override or extra command-line option is required.
 
 ## Replacing linked libraries
 
@@ -114,8 +118,10 @@ Forge log is retained for diagnostics.
 
 Resume updates the journals and writes immutable `remainder-plan-<hash>.json`, `remainder-plan-<hash>.md`, and derived Safe
 Transaction Builder files from current chain state. The hash suffix preserves each reviewed remainder when the run needs
-more than one apply/resume cycle. When all reviewed proposals have executed, the empty remainder plan is also the final
-verification record; no duplicate final plan is written.
+more than one apply/resume cycle. A non-empty remainder, pending operation, candidate, or alignment error means the
+deployment is not aligned; resume reports that state instead of claiming completion. When all reviewed proposals have
+executed, an empty remainder plan with no errors, pending operations, or candidates is the final verification record; no
+duplicate final plan is written.
 
 Candidate journals record the block before each Foundry broadcast. If apply is interrupted after broadcast, the next run
 uses historical deployer nonces to locate the transaction's block, then verifies its nonce, creation-code hash, receipt, and

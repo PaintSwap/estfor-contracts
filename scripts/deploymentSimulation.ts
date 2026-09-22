@@ -5,7 +5,7 @@ import {prepareCandidateArtifacts} from "./deploymentArtifacts"
 import type {DeploymentPlan} from "./deploymentInventory"
 import type {DeploymentRegistry} from "./deploymentRegistry"
 import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
-import {toRpcTransaction} from "./reconciliation"
+import {codeSizeLimitArguments, toRpcTransaction} from "./reconciliation"
 import {verifyShopPostconditions} from "./shopReconciliation"
 import {verifyGameDataPostconditions} from "./gameDataReconciliation"
 import {withCandidateLibraries} from "./upgradeReconciliation"
@@ -15,8 +15,7 @@ const readInterface = new Interface([
   "function implementation() view returns (address)",
   "function owner() view returns (address)",
 ])
-const SONIC_CHAIN_ID = 146
-const SONIC_CODE_SIZE_LIMIT = 48 * 1024
+
 const SIMULATION_BALANCE = 10n ** 30n
 const SIMULATION_TRANSACTION_TIMEOUT_MS = 60_000
 const SIMULATION_RECEIPT_POLL_MS = 100
@@ -107,10 +106,8 @@ export async function simulateDeploymentPlan(
     "--port",
     String(port),
     "--silent",
+    ...codeSizeLimitArguments(plan.chainId),
   ]
-  if (plan.chainId === SONIC_CHAIN_ID) {
-    anvilArgs.push("--code-size-limit", String(SONIC_CODE_SIZE_LIMIT))
-  }
   const child = spawn("anvil", anvilArgs, {stdio: ["ignore", "ignore", "pipe"]})
   let stderr = ""
   child.stderr?.on("data", (data) => (stderr += String(data)))

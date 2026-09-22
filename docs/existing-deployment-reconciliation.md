@@ -7,7 +7,7 @@ Date: 2026-09-01
 Add one host CLI command, backed by Foundry artifacts and scripts:
 
 ```text
-pnpm deployment:sync -- --deployment sonic-live
+pnpm deployment:sync --deployment sonic-live
 ```
 
 The command should be a desired-state reconciler, not another collection of imperative release scripts.
@@ -334,7 +334,7 @@ Add narrow getters before those fields become managed. For supporter packs, firs
 
 This table records the baseline before the Phase 6 read-API pass. See
 [`game-data-readiness.md`](./game-data-readiness.md) for the current per-contract status and remaining exact-reconciliation
-blockers.
+work.
 
 The fresh deployment seeds these domains from `scripts/data/*` through `prepareForgeDeployData.ts` and `_seedGame1/_seedGame2/_seedGame3`:
 
@@ -376,15 +376,18 @@ Use one command surface with explicit modes:
 
 ```text
 # Build, inspect, plan, and simulate. Upgrade candidates require PROPOSER_PRIVATE_KEY.
-pnpm deployment:sync -- --deployment sonic-live
+pnpm deployment:sync --deployment sonic-live
 
 # Deploy required code and submit exactly a reviewed Safe proposal.
-pnpm deployment:sync -- --deployment sonic-live \
+pnpm deployment:sync --deployment sonic-live \
   --apply --plan runs/sonic-live/<run-id>/plan.json
 
 # Re-read chain state after an interruption and plan only the remainder.
-pnpm deployment:sync -- --deployment sonic-live --resume <run-id>
+pnpm deployment:sync --deployment sonic-live --resume <run-id>
 ```
+
+On Sonic (chain ID 146), reconciliation automatically passes `--code-size-limit 49152` to Forge candidate apply and the
+shared Anvil simulation. No code-size environment override or extra command-line option is required.
 
 The default must never broadcast, deploy code, or submit a Safe proposal.
 
@@ -477,7 +480,7 @@ Acceptance:
 - a wrong RPC, no-code address, or non-Safe owner fails before any operation is prepared; and
 - existing Hardhat scripts still receive the same addresses.
 
-The tracked records use the verified Sonic genesis hash, deployment start blocks 1,375,466 (live) and 1,241,080 (beta), and Safe `0xC7073F6317813C3EDB09FA2d19A6cA259A9d4aD9`. A Foundry validation script confirmed code at every tracked contract and external address. It also found one intentional hard failure in both existing deployments: `DailyRewardsScheduler.owner()` is legacy EOA `0x316342122A9ae36de41B231260579b92F4C8Be7f`, not the tracked Safe. This is recorded as alignment drift, not as an accepted authority override. Until ownership is transferred, full registry validation correctly exits with an error for both deployment IDs. Logical contract identity and implementation matching remain Phase 2 work; Phase 1 does not claim that swapping two valid Safe-owned UUPS addresses is detectable.
+The tracked records use the verified Sonic genesis hash, deployment start blocks 1,375,466 (live) and 1,241,080 (beta), and Safe `0xC7073F6317813C3EDB09FA2d19A6cA259A9d4aD9`. A Foundry validation script confirmed code at every tracked contract and external address. The initial validation on 2026-09-01 recorded `DailyRewardsScheduler.owner()` as the legacy EOA `0x316342122A9ae36de41B231260579b92F4C8Be7f` instead of the tracked Safe in both deployment records. At that time, full registry validation exited with an error for both deployment IDs. Keep this as historical context only; it is not a current blocker claim. Logical contract identity and implementation matching remain Phase 2 work; Phase 1 does not claim that swapping two valid Safe-owned UUPS addresses is detectable.
 
 ### Phase 2: read-only inventory and plan format
 
@@ -496,7 +499,7 @@ Acceptance:
 - both Sonic deployments produce separate reports; and
 - implementation mismatches are classified, never collapsed into a false upgrade decision.
 
-`pnpm deployment:sync -- --deployment sonic-live` now pins an observation block, refreshes tracked on-chain reinitializer versions, and writes a hashable JSON plan plus a Markdown report under `runs/<deployment-id>/`. It inventories every stable and external address, discovers UUPS and beacon implementations, validates UUPS UUIDs and Safe ownership, fingerprints Foundry artifacts and build info, classifies segmented runtime differences, and treats the legacy OpenZeppelin manifest as a warning-only cross-check. Configuration domains remain explicitly unmanaged until their later phases. The command does not write to the chain and exits with status 2 when the report contains alignment errors, including the known `DailyRewardsScheduler` owner drift.
+`pnpm deployment:sync --deployment sonic-live` now pins an observation block, refreshes tracked on-chain reinitializer versions, and writes a hashable JSON plan plus a Markdown report under `runs/<deployment-id>/`. It inventories every stable and external address, discovers UUPS and beacon implementations, validates UUPS UUIDs and Safe ownership, fingerprints Foundry artifacts and build info, classifies segmented runtime differences, and treats the legacy OpenZeppelin manifest as a warning-only cross-check. Configuration domains remain explicitly unmanaged until their later phases. The command does not write to the chain and exits with status 2 when that report contains alignment errors. The local beta plan `runs/sonic-beta/79732711-a9a67fbe/plan.md` observes block `79732711`, reports 0 errors and 0 warnings, passes simulation, and reports `DailyRewardsScheduler` owner aligned. This beta evidence does not verify live ownership; live status requires its own current plan.
 
 ### Phase 3: Shop read-only tracer bullet
 
@@ -527,8 +530,11 @@ at the observation block, executed from the tracked Safe on an ephemeral Anvil f
 by verification of every managed ID. The command remains read-only by default. Phase 4 adds reviewed-plan apply and
 state-based resume modes.
 
-Existing Shop proxies must be upgraded to the implementation that exposes `getShopItemStates` before Phase 3 can inspect
-them. The reconciler fails closed when this direct read is unavailable; it does not fall back to chain-history reconstruction.
+An existing Shop proxy without `getShopItemStates` cannot be inspected before that upgrade. If the reviewed plan contains
+the validated introspection upgrade, reconciliation defers both the Shop read and its data postconditions for that plan.
+The fork still simulates the implementation upgrade. After Safe execution, a new plan or resume reads and compares Shop
+data. Full alignment requires a post-upgrade result with no remaining managed operations. Without a planned introspection upgrade, the reconciler fails closed; it does not fall back to
+chain-history reconstruction.
 
 ### Phase 4: Safe proposal execution
 
@@ -557,15 +563,17 @@ dependency groups are isolated from independent changes as a fixed risk boundary
 Apply uses `--apply --plan <path>`. It verifies the stored plan hash, reconstructs the plan at its pinned block, checks a
 3,600-block default staleness limit, re-reads latest state, and refuses submission if the authority, inputs, or operation
 calldata changed. Every authority operation must name the tracked Safe as caller. The proposer key must belong to a
-tracked Safe owner. There is no direct owner broadcast path. Proposal journals are written before submission and then
+tracked Safe owner or a registered Safe proposer. There is no direct owner broadcast path. Proposal journals are written before submission and then
 record nonce, Safe transaction hash, service status, execution transaction hash, and the validated RPC receipt. An unknown
 service failure is not retried; a prepared proposal is retried only after the service confirms that its Safe transaction
 hash is absent.
 
 `--resume <run-id>` refreshes each journal from the Safe service, reports pending, executed, failed, and unproposed
-remaining work, and writes a new remainder plan from current state. Once every proposal executed, it requires an empty
-managed plan; that empty remainder plan is the final verification report. Partial execution is resumed by reviewing and
-applying the newly generated current-state plan; old calls are never broadcast directly.
+remaining work, and writes a new remainder plan from current state. A non-empty remainder, pending operation, candidate, or
+alignment error means the deployment is not aligned; resume reports that state instead of claiming completion. Once every
+proposal executed, it requires an empty managed plan; that empty remainder plan is the final verification report. Partial
+execution is resumed by reviewing and applying the newly generated current-state plan; old calls are never broadcast
+directly.
 
 ### Phase 5: implementation upgrades
 
@@ -611,17 +619,18 @@ libraries and implementations use their reviewed linked creation payload. Storag
 is rebuilt immediately before apply, so the broadcast script only deploys that hash-checked payload and never calls a proxy.
 UUPS `upgradeToAndCall` includes optional registry-declared reinitializer calldata only when the refreshed
 `onchainVersion` is below `targetVersion`; beacon `upgradeTo` and UUPS upgrades always name the tracked Safe as caller. The pinned Anvil simulation deploys or reuses candidates, executes the exact Safe
-operations, and then reruns implementation, ownership, shared wiring, and complete Shop postconditions. Apply writes
+operations, and then reruns implementation, ownership, shared wiring, and Shop postconditions when the Shop read is not deferred. Apply writes
 append-only Foundry diagnostics and transaction journals under the reviewed run directory. Foundry's duplicate broadcast
 JSON is transient.
 
 Shop remains the first archived and validated upgrade reference. The reconciler checks the current implementation bytecode
-for the Phase 3 getter selector before reading Shop state. Only a proven missing selector with a planned Shop upgrade defers
-the pre-upgrade read. Fork simulation must first execute the getter upgrade and then verify every desired Shop record; it
-blocks apply if any record differs. RPC, decoding, malformed state, and post-upgrade managed-data failures are never
-deferred. Any other changed contract must first receive its versioned
-archive, `@custom:oz-upgrades-from` annotation, and upgrade-safety test under the repository policy; the reconciler fails
-closed until that work exists.
+for the Phase 3 getter selector before reading Shop state. If the selector is missing and the reviewed plan includes the
+validated Shop introspection upgrade, the plan reports the Shop read as deferred until that upgrade executes. This is
+intentional and is not an alignment result. Fork simulation checks the getter upgrade but skips deferred Shop data
+postconditions. After Safe execution, a post-upgrade plan or resume must read Shop data and show no remaining managed operations. RPC,
+decoding, malformed state, and post-upgrade managed-data failures are never deferred. Any other changed contract must first
+receive its versioned archive, `@custom:oz-upgrades-from` annotation, and upgrade-safety test under the repository policy;
+the reconciler fails closed until that work exists.
 
 ### Phase 6: expand managed resources
 

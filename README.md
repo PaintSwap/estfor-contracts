@@ -8,7 +8,7 @@ All the smart contract code for the Estfor Kingdom MMORPG game on the Sonic Bloc
 
 Make sure `pnpm` is installed (or replace with equivalent npm instructions)
 
-These contracts use hardhat and require solidity 0.8.20 at minimum.
+Foundry is the default tool for compilation, testing, and deployment reconciliation. Legacy Hardhat scripts remain for workflows that still use them. The Foundry configuration pins Solidity 0.8.28.
 
 Install dependencies:
 
@@ -49,6 +49,8 @@ Resume after an interruption:
 ```shell
 pnpm deployment:sync --deployment sonic-live --resume <run-id>
 ```
+
+On Sonic (chain 146), reconciliation automatically uses Brio's 49,152-byte runtime limit. It passes `--code-size-limit 49152` to Forge candidate apply and the shared Anvil simulation. No code-size environment override or extra option is required.
 
 The command requires `RPC_URL` or `SONIC_RPC`. Upgrade plans and apply operations use `PROPOSER_PRIVATE_KEY`. Safe apply and resume operations use `SAFE_API_KEY`.
 
