@@ -205,8 +205,13 @@ Design rules:
 - Any newly created proxy must name the tracked Safe as owner during initialization or transfer ownership to it within the same creation transaction.
 - Current implementation addresses are discovered from the chain and recorded in run reports, not maintained as stable intent.
 - Planning derives a changed library's candidate address from the reviewed deployer nonce, deploys it before linked
-  implementations, and treats it as the desired link target. After rollout, promote the verified candidate to `address` in
-  a separate registry-only change.
+  implementations, and treats it as the desired link target. After all Safe operations in a run have executed and all Safe
+  journals report `executed`, resume verifies candidate journal transactions, successful canonical creation receipts and
+  runtimes, and the active UUPS, beacon, and Players implementation references at the pinned current block. It builds an
+  independent current plan from a proposed registry with verified library and Players delegate addresses and no reusable
+  candidate hints. If infrastructure is aligned, it writes a durable promotion journal before atomically updating only the
+  eligible registry addresses. It never replaces proxy or beacon addresses. Shop differences may remain in the remainder
+  plan and still produce the existing final nonaligned error.
 - An optional `reinitializer` object stores the observed `onchainVersion` separately from the reviewed `targetVersion` and
   `callData`. Before planning, reconciliation uses Foundry `cast` to read the proxy's OpenZeppelin initialized-version
   storage and refresh `onchainVersion` in the tracked registry. An implementation upgrade includes the calldata only when
@@ -382,7 +387,7 @@ pnpm deployment:sync --deployment sonic-live
 pnpm deployment:sync --deployment sonic-live \
   --apply --plan runs/sonic-live/<run-id>/plan.json
 
-# Re-read chain state after an interruption and plan only the remainder.
+# Re-read chain state, finalize verified infrastructure, and plan only the remainder.
 pnpm deployment:sync --deployment sonic-live --resume <run-id>
 ```
 
@@ -447,7 +452,7 @@ Safe MultiSend executes its contained operations in one transaction and reverts 
 
 The whole reconciliation may still span multiple transactions and is therefore not globally atomic. Every stage must be idempotent and declare dependencies. A deployed implementation that is not approved by the Safe is harmless partial progress and should be recorded for reuse rather than deployed again blindly.
 
-Applying creates and submits a proposal; it does not make the deployment aligned until the Safe threshold executes it. The next read-only run should report pending, executed, failed, and remaining operations separately.
+Applying creates and submits a proposal; it does not make the deployment aligned until the Safe threshold executes it. The next read-only run should report pending, executed, failed, and remaining operations separately. Resume does not promote candidate addresses before all Safe operations in the run have executed. After all Safe journals report `executed`, it verifies candidate creation receipts and active implementation or delegate references at the pinned current block, then tests infrastructure alignment from a proposed registry without reusable candidate hints before it can persist registry edits.
 
 ### Resumability and audit
 
@@ -459,7 +464,7 @@ Recovery must be state based:
 4. regenerate only remaining operations; and
 5. simulate the new remainder before sending it.
 
-Preserve the plan, summary, traces, upgrade-validation output, Foundry broadcast artifacts, Safe payload/hash/nonce, transaction hashes and receipts, and final postcondition report. The final report should include the empty second-plan result.
+Preserve the plan, summary, traces, upgrade-validation output, Foundry broadcast artifacts, Safe payload/hash/nonce, transaction hashes and receipts, `registry-promotion-<afterIntentHash>.json` with its original registry snapshot and address edits, and the final postcondition report. Keep the promotion journal with the run. The final report should include the empty second-plan result.
 
 ## Implementation plan
 
@@ -569,11 +574,19 @@ service failure is not retried; a prepared proposal is retried only after the se
 hash is absent.
 
 `--resume <run-id>` refreshes each journal from the Safe service, reports pending, executed, failed, and unproposed
-remaining work, and writes a new remainder plan from current state. A non-empty remainder, pending operation, candidate, or
-alignment error means the deployment is not aligned; resume reports that state instead of claiming completion. Once every
-proposal executed, it requires an empty managed plan; that empty remainder plan is the final verification report. Partial
-execution is resumed by reviewing and applying the newly generated current-state plan; old calls are never broadcast
-directly.
+remaining work, and writes a new remainder plan from current state. It does not finalize or promote while any run Safe
+journal is pending, failed, or otherwise not `executed`. After all Safe operations execute, resume verifies each candidate
+journal's reviewed transaction, successful canonical creation receipt, matching runtime, and active UUPS, beacon, or Players
+implementation reference at the pinned current block. It then builds an independent current plan from a proposed registry
+with verified library and Players delegate addresses and no reusable candidate hints. Only library and Players delegate
+addresses are eligible for promotion; proxy and beacon addresses remain stable registry addresses. The promotion journal is
+written before the registry swap, and the swap is refused if infrastructure is not aligned or the registry intent changed.
+Repeated resume and historical reviewed-plan replay use that journal without changing the original review artifacts. A
+non-empty remainder, pending operation, candidate, or alignment error means the deployment is not aligned; resume reports
+that state instead of claiming completion. Shop differences may remain in the remainder plan and retain the existing final
+nonaligned error. Once all proposals execute and the remainder is empty, that remainder plan is the final verification
+report. Partial execution is resumed by reviewing and applying the newly generated current-state plan; old calls are never
+broadcast directly.
 
 ### Phase 5: implementation upgrades
 
@@ -584,7 +597,8 @@ Status: implemented on 2026-09-02.
 3. Build the library dependency graph so linked implementations are upgraded only after their desired libraries are known.
 4. Validate upgrades in planning and deploy the exact validated creation payload in apply.
 5. Encode UUPS `upgradeToAndCall` and beacon upgrades only for the tracked Safe.
-6. Record candidate implementation addresses and reuse successful partial deployments.
+6. Record candidate implementation addresses and reuse successful partial deployments only while the reviewed Safe work
+   remains; after execution, verify and promote eligible library and Players delegate addresses through resume.
 7. Simulate upgrades and reinitializers together and rerun all ownership, wiring, and managed-data checks.
 
 Acceptance:
@@ -622,6 +636,12 @@ UUPS `upgradeToAndCall` includes optional registry-declared reinitializer callda
 operations, and then reruns implementation, ownership, shared wiring, and Shop postconditions when the Shop read is not deferred. Apply writes
 append-only Foundry diagnostics and transaction journals under the reviewed run directory. Foundry's duplicate broadcast
 JSON is transient.
+
+When all Safe journals are executed, resume performs the final candidate and slot verification before it promotes registry
+addresses. A fresh plan after that verified resume reads the promoted library and Players delegate addresses and does not
+redeploy unchanged libraries. Promotion preserves unrelated registry edits and newer observed reinitializer versions by
+refusing an intent mismatch; it changes neither proxy nor beacon addresses. The promotion journal also lets a historical
+reviewed plan reconstruct its expected registry intent without rewriting the plan or its derived artifacts.
 
 Shop remains the first archived and validated upgrade reference. The reconciler checks the current implementation bytecode
 for the Phase 3 getter selector before reading Shop state. If the selector is missing and the reviewed plan includes the

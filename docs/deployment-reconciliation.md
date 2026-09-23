@@ -10,11 +10,11 @@ The command loads `.env` before it reads configuration.
 
 ## Modes
 
-| Mode                    | Purpose                                                                                                |
-| ----------------------- | ------------------------------------------------------------------------------------------------------ |
-| No mode option          | Refresh tracked chain state, create a plan, and simulate it. This mode does not send transactions.     |
-| `--apply --plan <path>` | Validate a reviewed plan, deploy required code, and submit Safe proposals.                             |
-| `--resume <run-id>`     | Read transaction and Safe status, write a remainder plan, and report whether managed state is aligned. |
+| Mode                    | Purpose                                                                                                                                                   |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No mode option          | Refresh tracked chain state, create a plan, and simulate it. This mode does not send transactions.                                                        |
+| `--apply --plan <path>` | Validate a reviewed plan, deploy required code, and submit Safe proposals.                                                                                |
+| `--resume <run-id>`     | Read journals, verify completed infrastructure, promote eligible registry addresses, write a remainder plan, and report whether managed state is aligned. |
 
 Use `--allow-removals` to permit planned removals. Limit options reject plans that contain too many changes or too much value change.
 
@@ -74,9 +74,17 @@ transactions between planning and apply because each transaction changes its non
 changes, discard the old plan and generate a new one.
 
 Apply deploys libraries first, then standalone Players delegates and upgradeable implementations. It submits the generated
-`Players.setImpls(...)`, UUPS, and beacon calls to the Safe only after every candidate deployment is verified. After the Safe
-executes the proposals, use `--resume <run-id>` and verify that the managed plan is empty. Update stable registry addresses
-from the verified final plan in a separate registry-only change.
+`Players.setImpls(...)`, UUPS, and beacon calls to the Safe only after every candidate deployment is verified. Do not
+manually copy candidate addresses or promote them before Safe execution.
+
+After all run Safe operations are executed (all Safe proposal journals report `executed`), `--resume <run-id>` verifies each
+candidate journal's reviewed transaction, successful receipt for the expected candidate, canonical receipt block, and
+matching deployed runtime. It also verifies the active UUPS or beacon implementation and Players delegate at the pinned
+current block. Resume then builds an independent current plan from a proposed registry with verified library and Players
+delegate addresses and no reusable candidate hints. It requires infrastructure alignment before persisting the registry.
+Only library and Players delegate addresses are promoted; proxy and beacon addresses are never used as registry
+replacements. A Shop difference may remain in the remainder plan; resume writes that plan and retains the existing final
+nonaligned error when Shop changes are still required.
 
 ## Reinitializers
 
@@ -92,21 +100,25 @@ reconciliation. This makes a rerun refresh stale registry state without associat
 version. When `--block` or a reviewed plan selects a historical block, reconciliation uses a separate non-writing observation
 for that plan; historical data never overwrites the latest tracked state.
 
+Promotion uses the refreshed registry intent. It refuses to overwrite unrelated registry edits or changed observed
+reinitializer versions, changes only the eligible address fields, and preserves the rest of the registry.
+
 ## Main files
 
-| File                                 | Purpose                                                     |
-| ------------------------------------ | ----------------------------------------------------------- |
-| `deploymentSync.ts`                  | Own the command workflow and mode selection.                |
-| `deploymentRegistry.ts`              | Load, refresh, and validate tracked deployment state.       |
-| `deploymentInventory.ts`             | Read chain state and create the deployment plan.            |
-| `deploymentArtifacts.ts`             | Compare deployed bytecode with Foundry artifacts.           |
-| `deploymentSimulation.ts`            | Execute the complete plan on a pinned Anvil fork.           |
-| `deploymentWiring.ts`                | Check required contract links and roles.                    |
-| `shopReconciliation.ts`              | Compare and encode managed Shop data.                       |
-| `upgradeReconciliation.ts`           | Validate and prepare implementation and library candidates. |
-| `safeReconciliation.ts`              | Build, submit, and inspect Safe proposal batches.           |
-| `reconciliation.ts`                  | Define the shared operation and limit types.                |
-| `ReconciliationCodeDeployment.s.sol` | Deploy validated candidate code through Foundry.            |
+| File                                 | Purpose                                                                         |
+| ------------------------------------ | ------------------------------------------------------------------------------- |
+| `deploymentSync.ts`                  | Own the command workflow and mode selection.                                    |
+| `deploymentRegistry.ts`              | Load, refresh, and validate tracked deployment state.                           |
+| `deploymentInventory.ts`             | Read chain state and create the deployment plan.                                |
+| `deploymentArtifacts.ts`             | Compare deployed bytecode with Foundry artifacts.                               |
+| `deploymentSimulation.ts`            | Execute the complete plan on a pinned Anvil fork.                               |
+| `deploymentWiring.ts`                | Check required contract links and roles.                                        |
+| `shopReconciliation.ts`              | Compare and encode managed Shop data.                                           |
+| `upgradeReconciliation.ts`           | Validate and prepare implementation and library candidates.                     |
+| `safeReconciliation.ts`              | Build, submit, and inspect Safe proposal batches.                               |
+| `deploymentPromotion.ts`             | Verify and atomically persist library and Players delegate registry promotions. |
+| `reconciliation.ts`                  | Define the shared operation and limit types.                                    |
+| `ReconciliationCodeDeployment.s.sol` | Deploy validated candidate code through Foundry.                                |
 
 The `deploy-foundry.sh` and `DeployGame.s.sol` files create a new deployment. They are not modes of existing-deployment reconciliation.
 
@@ -119,9 +131,12 @@ Plan mode writes review files under `runs/<deployment-id>/<run-id>/`:
 - `safe-transaction-builder-*.json` contains Safe calls.
 
 Apply validates `plan.json` and checks that its derived Markdown and Transaction Builder files are unchanged. It does not
-rewrite the review files. Apply adds only durable execution evidence to the same run directory:
+rewrite the review files. Apply and resume add only durable execution evidence to the same run directory:
 
-- candidate and Safe proposal journals bind each submitted transaction to the reviewed plan before submission;
+- `candidate-<contractName>.json` journals bind each candidate deployment to the reviewed plan before submission;
+- `safe-proposal-<plan-hash>-<batch>.json` journals bind each Safe proposal to its reviewed batch and execution status;
+- `registry-promotion-<afterIntentHash>.json` is written by finalizing resume before the registry swap and records the
+  original registry snapshot, address edits, and observation block;
 - candidate Forge logs retain command diagnostics.
 
 Foundry still creates its own broadcast record while it sends a candidate, but reconciliation places that duplicate data in
@@ -130,10 +145,23 @@ Forge log is retained for diagnostics.
 
 Resume updates the journals and writes immutable `remainder-plan-<hash>.json`, `remainder-plan-<hash>.md`, and derived Safe
 Transaction Builder files from current chain state. The hash suffix preserves each reviewed remainder when the run needs
-more than one apply/resume cycle. A non-empty remainder, pending operation, candidate, or alignment error means the
-deployment is not aligned; resume reports that state instead of claiming completion. When all reviewed proposals have
-executed, an empty remainder plan with no errors, pending operations, or candidates is the final verification record; no
-duplicate final plan is written.
+more than one apply/resume cycle.
+
+When all run Safe operations are executed and all Safe proposal journals report `executed`, resume verifies every reviewed
+candidate journal. It checks the successful creation receipt and canonical receipt block, the expected deployed runtime, and
+the active UUPS or beacon implementation or Players delegate at the pinned current block. It then builds an independent
+current plan using a proposed registry with the verified library and Players delegate addresses and no reusable candidate
+hints. Resume persists registry changes only when infrastructure is aligned. It writes
+`registry-promotion-<afterIntentHash>.json` before atomically swapping the eligible addresses in
+`deployments/<chain-id>/<deployment-id>.json`. The journal records the original registry snapshot and address edits. Keep
+it with the run: repeated resume is idempotent, and historical reviewed plans can replay the journal without modifying the
+original review artifacts. Proxy and beacon addresses are never promoted. A fresh plan after verified resume reads the
+promoted addresses and does not redeploy unchanged libraries.
+
+A non-empty remainder, pending operation, candidate, or alignment error means the deployment is not aligned; resume reports
+that state instead of claiming completion. When all reviewed proposals have executed, an empty remainder plan with no
+errors, pending operations, or candidates is the final verification record; a remaining Shop difference therefore keeps the
+deployment nonaligned and resume reports the existing final nonaligned error. No duplicate final plan is written.
 
 Candidate journals record the block before each Foundry broadcast. If apply is interrupted after broadcast, the next run
 uses historical deployer nonces to locate the transaction's block, then verifies its nonce, creation-code hash, receipt, and
@@ -152,4 +180,6 @@ earlier versions of this command. They can be removed when no older reconciliati
 
 The command can also update `onchainVersion` values in `deployments/<chain-id>/<deployment-id>.json` before writing a plan.
 
-An apply is not complete until the Safe executes all proposals and a new plan has no managed operations.
+An apply is not complete until the Safe executes all proposals and resume produces a current remainder plan with no managed
+operations, candidates, pending operations, or errors. Registry promotion is part of that verified resume finalization; it
+does not bypass Safe execution or make remaining Shop work aligned.

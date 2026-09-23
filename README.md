@@ -50,6 +50,10 @@ Resume after an interruption:
 pnpm deployment:sync --deployment sonic-live --resume <run-id>
 ```
 
+Resume finalizes verified upgrade infrastructure only after every Safe operation in the run is executed and every Safe journal is `executed`. It verifies each candidate journal against the reviewed transaction, a successful receipt that created the expected candidate, a canonical receipt block, and matching deployed runtime. It then checks the active UUPS and beacon implementation references and Players delegate slots at the pinned current block. Resume builds an independent current plan from a proposed registry with the verified library and Players delegate addresses and no reusable candidate hints. Only library and Players delegate addresses are promoted; proxy and beacon addresses are never copied into the registry.
+
+When infrastructure is aligned, resume writes `registry-promotion-<afterIntentHash>.json` in the run directory before atomically persisting the eligible address edits to `deployments/<chain-id>/<deployment-id>.json`. The journal contains the original registry snapshot and address edits. Keep it with the run for repeated resume and historical plan replay. Do not manually copy addresses or promote them before Safe execution. Shop data differences can remain in the remainder plan; resume still reports the existing final nonaligned error until those changes are handled.
+
 On Sonic (chain 146), reconciliation automatically uses Brio's 49,152-byte runtime limit. It passes `--code-size-limit 49152` to Forge candidate apply and the shared Anvil simulation. No code-size environment override or extra option is required.
 
 ### Proposer funding and gas estimates
