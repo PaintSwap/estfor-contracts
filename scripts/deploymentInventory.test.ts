@@ -3,7 +3,7 @@ import {describe, it} from "node:test"
 import {ArtifactFingerprint, compareRuntimeBytecode, loadArtifactFingerprint} from "./deploymentArtifacts"
 import {CONTRACT_NAMES, hashDeploymentRegistryIntent, loadDeploymentRegistry} from "./deploymentRegistry"
 import type {DeploymentPlan} from "./deploymentInventory"
-import {buildRemainderPlan, hashPlan, renderFindings} from "./deploymentInventory"
+import {buildRemainderPlan, hashPlan, renderFindings, renderPlanMarkdown} from "./deploymentInventory"
 
 function artifact(runtime: string, overrides: Partial<ArtifactFingerprint> = {}): ArtifactFingerprint {
   return {
@@ -136,6 +136,56 @@ describe("deployment inventory", function () {
       ].join("\n")
     )
     assert.equal(renderFindings([]), "No findings.")
+  })
+
+  it("reports candidate and Safe gas separately without changing older review reports", function () {
+    const plan = {
+      deploymentId: "sonic-beta",
+      chainId: 146,
+      observationBlock: {number: 1, hash: "0xblock"},
+      planHash: "0xplan",
+      summary: {errors: 0, warnings: 0, implementationClassifications: {}},
+      operations: [],
+      findings: [],
+      shop: {
+        readStatus: "available",
+        changes: {
+          buyableItems: {add: [], update: [], remove: [], noOp: []},
+          unsellableItems: {add: [], remove: [], noOp: []},
+        },
+        limits: {
+          changedItems: 0,
+          maxChangedItems: 100,
+          removals: 0,
+          maxRemovals: 10,
+          aggregatePriceChange: "0",
+          maxAggregatePriceChange: "100",
+        },
+      },
+      upgrades: {candidates: []},
+      contracts: [],
+      externals: [],
+      domains: [],
+      simulation: {
+        status: "passed",
+        forkBlock: 1,
+        candidateDeployments: [
+          {contractName: "shop", address: "0xshop", transactionHash: "0xtx", estimatedGas: "100000"},
+          {contractName: "players", address: "0xplayers", transactionHash: null, estimatedGas: "0"},
+        ],
+        calls: [{operationId: "upgrade", estimatedGas: "50000", transactionHash: "0xcall"}],
+        postconditionsVerified: 2,
+      },
+    } as unknown as DeploymentPlan
+    const report = renderPlanMarkdown(plan)
+    assert.match(report, /Candidate deployment gas: 100000/)
+    assert.match(report, /Safe target-call gas: 50000 \(excludes Safe execution overhead\)/)
+    assert.match(report, /30% deployment gas allowance/)
+    assert.match(report, /\| players \| 0 \|/)
+
+    if (plan.simulation?.status !== "passed") throw new Error("Expected passed simulation")
+    for (const candidate of plan.simulation.candidateDeployments) delete candidate.estimatedGas
+    assert.doesNotMatch(renderPlanMarkdown(plan), /## Gas estimates/)
   })
 
   it("removes pending operations and candidates that only support them", function () {

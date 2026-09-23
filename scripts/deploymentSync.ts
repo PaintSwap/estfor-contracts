@@ -31,7 +31,10 @@ import {
   writeSafeJournal,
 } from "./safeReconciliation"
 import type {DeploymentPlan, DeploymentPlanOptions} from "./deploymentInventory"
-import {deployUpgradeCandidates} from "./upgradeReconciliation"
+import {deployUpgradeCandidates, verifyCompletedUpgradeCandidates} from "./upgradeReconciliation"
+import type {UpgradeCandidate} from "./upgradeReconciliation"
+import {deploymentForReviewedPlan, promoteDeploymentRegistryAddresses} from "./deploymentPromotion"
+import {assertProposerFunding, estimateProposerFunding, renderProposerFunding} from "./deploymentFunding"
 
 const syncStartedAt = Date.now()
 const repositoryRoot = resolve(__dirname, "..")
@@ -103,14 +106,15 @@ function candidatePayloads(plan: DeploymentPlan): string {
 async function simulate(
   plan: DeploymentPlan,
   rpcUrl: string,
-  deployment: ReturnType<typeof loadDeploymentRegistry>
+  deployment: ReturnType<typeof loadDeploymentRegistry>,
+  includeCandidateGas = true
 ): Promise<void> {
   const reasons = [...plan.upgrades.blockedReasons, ...plan.shop.blockedReasons, ...plan.gameData.blockedReasons]
   if (reasons.length === 0) {
     logProgress(
       `Starting Anvil simulation (${plan.upgrades.candidates.length} candidates, ${plan.operations.length} operations)`
     )
-    plan.simulation = await simulateDeploymentPlan(rpcUrl, deployment, plan, logProgress)
+    plan.simulation = await simulateDeploymentPlan(rpcUrl, deployment, plan, logProgress, includeCandidateGas)
   } else {
     logProgress(`Skipping simulation because the plan has ${reasons.length} blocking reason(s)`)
     plan.simulation = {status: "blocked", reasons}
@@ -332,7 +336,13 @@ async function main() {
   if (requestedPlanBlock !== undefined) {
     logProgress(`Reading registry state at requested block ${requestedPlanBlock}`)
     const requestedState = observeDeploymentRegistry(rpcUrl, deploymentId, requestedPlanBlock)
-    planDeployment = requestedState.deployment
+    planDeployment = reviewedPlan
+      ? deploymentForReviewedPlan(
+          requestedState.deployment,
+          reviewedPlan.inputs.registryIntentHash,
+          dirname(resolve(reviewedPlanPath!))
+        )
+      : requestedState.deployment
     planBlock = requestedState.observationBlock.number
   }
   logProgress("Building contracts with Forge")
@@ -348,7 +358,12 @@ async function main() {
   const plan = reviewedPlan?.pendingOperationIds?.length
     ? buildRemainderPlan(builtPlan, new Set(reviewedPlan.pendingOperationIds))
     : builtPlan
-  await simulate(plan, rpcUrl, planDeployment)
+  // Preserve immutable pre-gas review artifacts when replaying an older plan.
+  const includeCandidateGas =
+    !reviewedPlan ||
+    reviewedPlan.simulation?.status === "blocked" ||
+    reviewedPlan.simulation?.candidateDeployments.every(({estimatedGas}) => estimatedGas !== undefined) !== false
+  await simulate(plan, rpcUrl, planDeployment, includeCandidateGas)
   const simulation = plan.simulation
   if (!simulation) throw new Error("Plan simulation did not produce a result")
   if (reviewedPlan && plan.planHash !== reviewedPlan.planHash)
@@ -380,6 +395,12 @@ async function main() {
   console.log(renderFindings(plan.findings))
 
   if (!apply && !resumeRunId) {
+    if (proposerAddress && (simulation.status === "passed" || simulation.status === "no-op")) {
+      logProgress("Estimating proposer funding at current fees and balance")
+      const funding = await estimateProposerFunding(provider, proposerAddress, simulation.candidateDeployments)
+      console.log(renderProposerFunding(funding, deployment.chainId))
+      if (funding.shortfall > 0n) console.warn("Fund the proposer before apply; no transactions have been sent")
+    }
     if (plan.summary.errors !== 0) process.exitCode = 2
     return
   }
@@ -392,14 +413,16 @@ async function main() {
   }
 
   if (resumeRunId) {
-    if (batches.length === 0 && plan.pendingOperationIds.length === 0) {
-      if (plan.upgrades.candidates.length === 0 && plan.pendingCandidates.length === 0)
-        console.log("Deployment is aligned; no Safe proposal remains")
-      else console.log("Candidate code exists without an authority operation; deployment remains pending")
-      if (plan.upgrades.candidates.length !== 0 || plan.pendingCandidates.length !== 0) process.exitCode = 2
+    if (
+      batches.length === 0 &&
+      plan.pendingOperationIds.length === 0 &&
+      plan.upgrades.candidates.length === 0 &&
+      plan.pendingCandidates.length === 0
+    ) {
+      console.log("Deployment is aligned; no Safe proposal remains")
       return
     }
-    const api = createSafeApi(deployment.chainId, process.env.SAFE_API_KEY!)
+    const api = process.env.SAFE_API_KEY ? createSafeApi(deployment.chainId, process.env.SAFE_API_KEY) : null
     const journals = readdirSync(outputRoot)
       .filter((name) => /^safe-proposal-.*\.json$/.test(name))
       .map((name) => ({path: resolve(outputRoot, name), journal: readSafeJournal(resolve(outputRoot, name))}))
@@ -439,6 +462,7 @@ async function main() {
         console.log(`Safe batch ${journal.batchIndex + 1}: using legacy self-contained journal evidence`)
       }
       logProgress(`Refreshing Safe batch ${journal.batchIndex + 1}`)
+      if (!api) throw new Error("SAFE_API_KEY is required to refresh Safe proposal journals")
       try {
         await refreshSafeJournal(api, journal, provider)
       } catch (error) {
@@ -466,12 +490,82 @@ async function main() {
         {candidateAddress, nonce},
       ])
     )
+    const allReviewedOperationsExecuted = allSafeOperationsExecuted(
+      journals.map(({journal}) => journal),
+      relevantOperationIds
+    )
     logProgress("Rebuilding the plan from current chain state")
     const currentBlock = refreshRegistry()
-    const currentStatePlan = await buildDeploymentPlan(provider, deployment, currentBlock, {
-      ...planOptions,
-      reusableCandidates,
-    })
+    let currentStatePlan: DeploymentPlan
+    if (allReviewedOperationsExecuted && journals.every(({journal}) => journal.status === "executed")) {
+      // Later executed remainder plans supersede earlier candidates for the same contract.
+      const completedCandidates = new Map<string, UpgradeCandidate>()
+      const completedPlans = [
+        plan,
+        ...journals
+          .slice()
+          .sort(
+            (a, b) =>
+              (a.journal.executionReceipt?.blockNumber ?? 0) - (b.journal.executionReceipt?.blockNumber ?? 0) ||
+              a.journal.nonce - b.journal.nonce
+          )
+          .flatMap(({journal}) => {
+            const reviewed = runPlans.get(journal.planHash)
+            return reviewed ? [reviewed] : []
+          }),
+      ]
+      for (const completed of completedPlans) {
+        for (const candidate of [...completed.upgrades.candidates, ...completed.pendingCandidates]) {
+          completedCandidates.set(candidate.contractName, candidate)
+        }
+      }
+      logProgress("Verifying completed candidate deployments and active implementations before registry promotion")
+      const updates = await verifyCompletedUpgradeCandidates(
+        provider,
+        deployment,
+        [...completedCandidates.values()],
+        outputRoot,
+        currentBlock,
+        new Set(runPlans.keys())
+      )
+      const promotedDeployment = structuredClone(deployment)
+      for (const [name, address] of Object.entries(updates)) {
+        const contract = promotedDeployment.contracts[name as UpgradeCandidate["contractName"]]
+        if (getAddress(contract.address) !== address || contract.nextAddress !== null) {
+          contract.address = address
+          contract.nextAddress = null
+        }
+      }
+      // Verify using only the promoted registry, not reusable-candidate hints. Shop work may remain.
+      currentStatePlan = await buildDeploymentPlan(provider, promotedDeployment, currentBlock, {
+        ...planOptions,
+        reusableCandidates: {},
+      })
+      if (
+        currentStatePlan.upgrades.candidates.length !== 0 ||
+        currentStatePlan.upgrades.operations.length !== 0 ||
+        currentStatePlan.findings.some(({severity, code}) => severity === "error" && code !== "SHOP_CHANGE_BLOCKED")
+      ) {
+        throw new Error("Completed upgrades do not align with the proposed registry; no addresses were promoted")
+      }
+      const promoted = promoteDeploymentRegistryAddresses(
+        deployment,
+        updates,
+        outputRoot,
+        currentStatePlan.observationBlock
+      )
+      deployment = promoted.deployment
+      logProgress(
+        promoted.updatedContracts.length === 0
+          ? "Verified registry addresses are already current"
+          : `Promoted verified registry addresses: ${promoted.updatedContracts.join(", ")}`
+      )
+    } else {
+      currentStatePlan = await buildDeploymentPlan(provider, deployment, currentBlock, {
+        ...planOptions,
+        reusableCandidates,
+      })
+    }
     const remainderPlan = buildRemainderPlan(currentStatePlan, pendingOperationIds)
     await simulate(remainderPlan, rpcUrl, deployment)
     const remainderName = remainderPlanName(remainderPlan)
@@ -483,10 +577,6 @@ async function main() {
     const unproposedOperationIds = new Set([...unjournaledOperationIds, ...remainingOperationIds])
     console.log(
       `Resume result: ${pendingOperationIds.size} pending operations, ${unproposedOperationIds.size} unproposed remaining operations`
-    )
-    const allReviewedOperationsExecuted = allSafeOperationsExecuted(
-      journals.map(({journal}) => journal),
-      relevantOperationIds
     )
     if (allReviewedOperationsExecuted) {
       if (
@@ -572,6 +662,15 @@ async function main() {
   }
 
   if (plan.upgrades.candidates.length !== 0) {
+    if (currentPlan.simulation?.status !== "passed") throw new Error("Candidate funding requires a passed simulation")
+    logProgress("Checking proposer balance for all remaining candidate deployments")
+    const funding = await estimateProposerFunding(
+      provider,
+      proposerAddress!,
+      currentPlan.simulation.candidateDeployments
+    )
+    console.log(renderProposerFunding(funding, deployment.chainId))
+    assertProposerFunding(funding, deployment.chainId)
     logProgress(`Deploying ${plan.upgrades.candidates.length} upgrade candidate(s)`)
     const deployer = new Wallet(proposerPrivateKey!, provider)
     await deployUpgradeCandidates(
@@ -582,7 +681,8 @@ async function main() {
       plan.planHash,
       plan.upgrades.candidates,
       outputRoot,
-      logProgress
+      logProgress,
+      funding
     )
   }
 

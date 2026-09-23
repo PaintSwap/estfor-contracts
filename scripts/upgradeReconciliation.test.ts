@@ -7,6 +7,7 @@ import {AbiCoder, Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddre
 import {loadArtifactFingerprint, loadImplementationCreationCode, prepareCandidateArtifacts} from "./deploymentArtifacts"
 import {loadDeploymentRegistry} from "./deploymentRegistry"
 import {buildUpgradePlan, deployUpgradeCandidates, readCandidateJournal} from "./upgradeReconciliation"
+import type {ProposerFunding} from "./deploymentFunding"
 
 describe("implementation upgrade reconciliation", function () {
   const deployment = loadDeploymentRegistry("sonic-live")
@@ -31,6 +32,40 @@ describe("implementation upgrade reconciliation", function () {
       validate: validation,
     })
   }
+
+  it("rejects insufficient or mismatched proposer funding before preparing or broadcasting candidates", async function () {
+    const wallet = new Wallet("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+    const funding: ProposerFunding = {
+      proposer: wallet.address,
+      deployments: [],
+      estimatedGas: 100n,
+      gasLimit: 130n,
+      feePerGas: 2n,
+      priorityFeePerGas: 1n,
+      balance: 1n,
+      requiredBalance: 260n,
+      shortfall: 259n,
+    }
+    const unusedProvider = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("No RPC should run before funding validation")
+        },
+      }
+    ) as JsonRpcProvider
+    await assert.rejects(
+      deployUpgradeCandidates(unusedProvider, "unused", wallet, deployment, "0xplan", [], "unused", undefined, funding),
+      /Insufficient funds for proposer.*shortfall/
+    )
+    await assert.rejects(
+      deployUpgradeCandidates(unusedProvider, "unused", wallet, deployment, "0xplan", [], "unused", undefined, {
+        ...funding,
+        proposer: deployer,
+      }),
+      /Funding preflight uses another proposer/
+    )
+  })
 
   it("builds deterministic candidate creation and Safe upgrade operations", async function () {
     const plan = await buildUpgradePlan(provider, deployment, 1, [shop], {

@@ -12,14 +12,17 @@ import {
   prepareCandidateArtifacts,
 } from "./deploymentArtifacts"
 import type {ContractKind, ContractName, DeploymentRegistry} from "./deploymentRegistry"
-import {PLAYERS_IMPLEMENTATIONS} from "./deploymentSlots"
+import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
 import {codeSizeLimitArguments} from "./reconciliation"
+import {assertProposerFunding, proposerFundingArguments} from "./deploymentFunding"
+import type {ProposerFunding} from "./deploymentFunding"
 import type {ReconciliationOperation} from "./reconciliation"
 
 const upgradeInterface = new Interface([
   "function upgradeToAndCall(address newImplementation,bytes data) payable",
   "function upgradeTo(address newImplementation)",
   "function endpoint() view returns (address)",
+  "function implementation() view returns (address)",
   "function setImpls(address implQueueActions,address implProcessActions,address implRewards,address implMisc,address implMisc1)",
 ])
 
@@ -568,6 +571,92 @@ async function findCandidateTransaction(
   return transaction.hash
 }
 
+export async function verifyCompletedUpgradeCandidates(
+  provider: JsonRpcProvider,
+  deployment: DeploymentRegistry,
+  candidates: readonly UpgradeCandidate[],
+  outputRoot: string,
+  blockTag: number,
+  reviewedPlanHashes: ReadonlySet<string>
+): Promise<Partial<Record<ContractName, string>>> {
+  const desiredDeployment = withCandidateLibraries(deployment, candidates)
+  const updates: Partial<Record<ContractName, string>> = {}
+  for (const candidate of candidates) {
+    if (deployment.contracts[candidate.contractName].kind !== candidate.kind) {
+      throw new Error(`Candidate kind changed for ${candidate.contractName}`)
+    }
+    const journalPath = resolve(outputRoot, `candidate-${candidate.contractName}.json`)
+    if (!existsSync(journalPath)) throw new Error(`Candidate journal is missing for ${candidate.contractName}`)
+    const journal = readCandidateJournal(journalPath)
+    if (
+      journal.deploymentId !== deployment.deploymentId ||
+      !reviewedPlanHashes.has(journal.planHash) ||
+      journal.contractName !== candidate.contractName ||
+      getAddress(journal.deployer) !== getAddress(candidate.deployer) ||
+      journal.nonce !== candidate.nonce ||
+      getAddress(journal.candidateAddress) !== getAddress(candidate.candidateAddress) ||
+      journal.creationCodeHash !== candidate.creationCodeHash ||
+      getCreateAddress({from: candidate.deployer, nonce: candidate.nonce}) !== getAddress(candidate.candidateAddress)
+    ) {
+      throw new Error(`Candidate journal does not match reviewed candidate ${candidate.contractName}`)
+    }
+    if (!journal.transactionHash) journal.transactionHash = await findCandidateTransaction(provider, journal)
+    await confirmAndWriteCandidate(provider, journalPath, journal)
+    const receipt = journal.receipt!
+    const receiptBlock = await provider.getBlock(receipt.blockNumber)
+    if (receipt.blockNumber > blockTag || receiptBlock?.hash !== receipt.blockHash) {
+      throw new Error(`Candidate receipt is not canonical at verification block for ${candidate.contractName}`)
+    }
+    if (
+      !(await candidateRuntimeMatches(
+        provider,
+        candidate.candidateAddress,
+        candidate.contractName,
+        desiredDeployment,
+        candidate.constructorData,
+        blockTag
+      ))
+    ) {
+      throw new Error(`Deployed candidate does not match ${candidate.contractName}`)
+    }
+
+    if (candidate.kind === "uups" || candidate.kind === "beacon") {
+      if (getAddress(candidate.target) !== getAddress(deployment.contracts[candidate.contractName].address)) {
+        throw new Error(`Candidate target changed for ${candidate.contractName}`)
+      }
+      const actual =
+        candidate.kind === "uups"
+          ? addressFromStorage(await provider.getStorage(candidate.target, EIP1967_IMPLEMENTATION_SLOT, blockTag))
+          : getAddress(
+              upgradeInterface.decodeFunctionResult(
+                "implementation",
+                await provider.call({
+                  to: candidate.target,
+                  data: upgradeInterface.encodeFunctionData("implementation"),
+                  blockTag,
+                })
+              )[0]
+            )
+      if (actual !== getAddress(candidate.candidateAddress)) {
+        throw new Error(`Candidate is not the active implementation for ${candidate.contractName}`)
+      }
+    } else {
+      if (candidate.kind === "implementation") {
+        const implementation = PLAYERS_IMPLEMENTATIONS.find(({name}) => name === candidate.contractName)
+        if (!implementation) throw new Error(`Unsupported standalone implementation ${candidate.contractName}`)
+        const actual = addressFromStorage(
+          await provider.getStorage(deployment.contracts.players.address, implementation.slot, blockTag)
+        )
+        if (actual !== getAddress(candidate.candidateAddress)) {
+          throw new Error(`Candidate is not the active Players delegate for ${candidate.contractName}`)
+        }
+      }
+      updates[candidate.contractName] = getAddress(candidate.candidateAddress)
+    }
+  }
+  return updates
+}
+
 function runForgeCandidateDeployment(arguments_: string[]) {
   const broadcastRoot = mkdtempSync(join(tmpdir(), "estfor-reconciliation-broadcast."))
   try {
@@ -590,9 +679,14 @@ export async function deployUpgradeCandidates(
   planHash: string,
   candidates: UpgradeCandidate[],
   outputRoot: string,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  funding?: ProposerFunding
 ): Promise<void> {
   const deployer = getAddress(await wallet.getAddress())
+  if (funding) {
+    if (getAddress(funding.proposer) !== deployer) throw new Error("Funding preflight uses another proposer")
+    assertProposerFunding(funding, deployment.chainId)
+  }
   const desiredDeployment = withCandidateLibraries(deployment, candidates)
   const artifacts = prepareCandidateArtifacts(
     candidates.map(({contractName}) => contractName),
@@ -658,6 +752,9 @@ export async function deployUpgradeCandidates(
       throw new Error(`Reusable candidate ${candidate.contractName} has no code at ${candidate.candidateAddress}`)
     }
     if (candidate.status === "planned" && code === "0x") {
+      if (!funding?.deployments.some(({address}) => getAddress(address) === candidate.candidateAddress)) {
+        throw new Error(`Candidate ${candidate.contractName} requires a current proposer funding preflight`)
+      }
       if (!journal) throw new Error(`Candidate journal is unavailable for ${candidate.contractName}`)
       const latestNonce = await provider.getTransactionCount(deployer, "latest")
       const pendingNonce = await provider.getTransactionCount(deployer, "pending")
@@ -684,6 +781,7 @@ export async function deployUpgradeCandidates(
         "--non-interactive",
         ...artifacts.forgeBuildOptions,
         ...codeSizeLimitArguments(deployment.chainId),
+        ...proposerFundingArguments(funding),
       ])
       appendFileSync(
         resolve(outputRoot, `candidate-${candidate.contractName}-foundry.log`),

@@ -23,7 +23,12 @@ const SIMULATION_RECEIPT_POLL_MS = 100
 export interface DeploymentSimulationResult {
   status: "passed" | "no-op"
   forkBlock: number
-  candidateDeployments: Array<{contractName: string; address: string; transactionHash: string | null}>
+  candidateDeployments: Array<{
+    contractName: string
+    address: string
+    transactionHash: string | null
+    estimatedGas?: string
+  }>
   calls: Array<{operationId: string; estimatedGas: string; transactionHash: string}>
   postconditionsVerified: number
 }
@@ -84,7 +89,8 @@ export async function simulateDeploymentPlan(
   rpcUrl: string,
   deployment: DeploymentRegistry,
   plan: DeploymentPlan,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  includeCandidateGas = true
 ): Promise<DeploymentSimulationResult> {
   if (plan.operations.length === 0 && plan.upgrades.candidates.length === 0) {
     return {
@@ -140,6 +146,7 @@ export async function simulateDeploymentPlan(
             contractName: candidate.contractName,
             address: candidate.candidateAddress,
             transactionHash: null,
+            ...(includeCandidateGas ? {estimatedGas: "0"} : {}),
           })
           continue
         }
@@ -148,9 +155,11 @@ export async function simulateDeploymentPlan(
         const creation = artifacts.loadCreationCode(candidate.contractName, candidate.constructorData ?? "0x")
         if (creation.codeHash !== candidate.creationCodeHash)
           throw new Error(`Creation code changed for ${candidate.contractName}`)
-        const transactionHash = (await provider.send("eth_sendTransaction", [
-          {from: candidate.deployer, data: creation.code, nonce: toBeHex(candidate.nonce)},
-        ])) as string
+        const transaction = {from: candidate.deployer, data: creation.code, nonce: toBeHex(candidate.nonce)}
+        const estimatedGas = includeCandidateGas
+          ? await provider.estimateGas({...transaction, nonce: candidate.nonce})
+          : 0n
+        const transactionHash = (await provider.send("eth_sendTransaction", [transaction])) as string
         const receipt = await waitForAnvilTransaction(provider, transactionHash)
         if (!receipt || receipt.status !== 1 || getAddress(receipt.contractAddress!) !== candidate.candidateAddress) {
           throw new Error(`Candidate simulation failed for ${candidate.contractName}`)
@@ -159,6 +168,9 @@ export async function simulateDeploymentPlan(
           contractName: candidate.contractName,
           address: candidate.candidateAddress,
           transactionHash,
+          ...(includeCandidateGas
+            ? {estimatedGas: (estimatedGas > receipt.gasUsed ? estimatedGas : receipt.gasUsed).toString()}
+            : {}),
         })
       }
     }

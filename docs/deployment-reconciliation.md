@@ -50,6 +50,18 @@ Do not put secrets in a plan or a tracked deployment file.
 
 For Sonic (chain ID 146), reconciliation automatically passes `--code-size-limit 49152` to Forge when apply deploys candidate code and to the shared Anvil fork configuration used for simulation. This is the Brio runtime limit. No code-size environment override or extra command-line option is required.
 
+## Proposer funding and gas estimates
+
+The pinned-fork simulation records gas units for candidate deployments. It records `estimatedGas` for each undeployed candidate and `0` for a candidate address that already has code and will be reused. `plan.json` and `plan.md` include these gas-unit estimates. The plan also reports Safe target-call gas for review, but that gas is not part of proposer deployment funding.
+
+When candidate deployments remain, default plan mode reports the proposer balance, using the lower of its `latest` and `pending` balances; the current fee cap and priority fee, or legacy gas price; raw and 130%-buffered deployment gas; the required native balance; and any shortfall. On chain 146, the native token is `S`. A shortfall prints a warning, but read-only plan generation still completes. If there are no candidate deployments, reconciliation requires no proposer funding and does not read fee data or proposer balance.
+
+Apply rebuilds the simulation from current chain state and filters out candidate addresses that are already deployed. Before any candidate deployment or Safe proposal, it obtains a new fee quote and the lower `latest`/`pending` proposer balance. It stops before sending anything if an undeployed candidate has no valid gas estimate, fee data is missing or invalid, or the balance is below the required amount. Forge receives `--gas-estimate-multiplier 130` and the same fee cap and priority fee as the preflight quote; it uses legacy pricing when EIP-1559 data is unavailable.
+
+The funding quote is conservative but does not guarantee actual fees or later chain state. Do not use the proposer for other transactions concurrently or between planning and apply. Safe proposal submission is off-chain and does not charge the proposer; the funding check excludes Safe execution gas and overhead.
+
+Live fee and balance reads are not hashed into the immutable review plan. An older plan without gas fields can replay unchanged; apply gets fresh candidate gas estimates from its current-state simulation, with no schema bump.
+
 ## Replacing linked libraries
 
 A library address is embedded in the bytecode of every implementation that uses it. When a library differs from the desired

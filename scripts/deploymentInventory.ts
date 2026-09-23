@@ -33,6 +33,7 @@ import type {ReconciliationOperation} from "./reconciliation"
 import {buildUpgradePlan} from "./upgradeReconciliation"
 import type {UpgradeCandidate, UpgradePlan, UpgradePlanOptions} from "./upgradeReconciliation"
 import {verifyDeploymentWiring} from "./deploymentWiring"
+import {DEPLOYMENT_GAS_MULTIPLIER} from "./deploymentFunding"
 
 const readInterface = new Interface([
   "function owner() view returns (address)",
@@ -764,6 +765,31 @@ export function renderFindings(findings: Finding[]): string {
 }
 
 export function renderPlanMarkdown(plan: DeploymentPlan): string {
+  const simulated = plan.simulation?.status === "passed" ? plan.simulation : null
+  const deployments = simulated?.candidateDeployments ?? []
+  const hasGasEstimates = deployments.length > 0 && deployments.every(({estimatedGas}) => estimatedGas !== undefined)
+  const gasLines = hasGasEstimates
+    ? [
+        "## Gas estimates",
+        "",
+        `- Candidate deployment gas: ${deployments.reduce(
+          (total, {estimatedGas}) => total + BigInt(estimatedGas!),
+          0n
+        )}`,
+        `- Safe target-call gas: ${simulated!.calls.reduce(
+          (total, {estimatedGas}) => total + BigInt(estimatedGas),
+          0n
+        )} (excludes Safe execution overhead)`,
+        `- Apply checks proposer funding at current fees with a ${
+          DEPLOYMENT_GAS_MULTIPLIER - 100
+        }% deployment gas allowance. Safe execution is separate.`,
+        "",
+        "| Candidate | Deployment gas |",
+        "| --- | ---: |",
+        ...deployments.map(({contractName, estimatedGas}) => `| ${contractName} | ${estimatedGas} |`),
+        "",
+      ]
+    : []
   const lines = [
     `# Deployment inventory: ${plan.deploymentId}`,
     "",
@@ -829,6 +855,7 @@ export function renderPlanMarkdown(plan: DeploymentPlan): string {
         : []),
     ]),
     "",
+    ...gasLines,
     "## Implementation upgrades",
     "",
     ...(plan.upgrades.candidates.length === 0
