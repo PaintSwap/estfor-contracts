@@ -2,7 +2,7 @@ import {createHash} from "crypto"
 import {spawnSync} from "child_process"
 import {readFileSync, readdirSync, statSync} from "fs"
 import {basename, join, relative, resolve, sep} from "path"
-import {getAddress, Interface, InterfaceAbi, keccak256} from "ethers"
+import {Interface, type JsonFragment, getAddress, keccak256} from "ethers"
 import {ContractName, DeploymentRegistry} from "./deploymentRegistry"
 
 export type BytecodeClassification =
@@ -19,7 +19,7 @@ interface ByteRange {
 }
 
 interface FoundryArtifact {
-  abi?: Array<{type?: string; inputs?: unknown[]}>
+  abi?: JsonFragment[]
   bytecode?: {
     object?: string
     linkReferences?: Record<string, Record<string, ByteRange[]>>
@@ -148,6 +148,10 @@ const LIBRARIES: Record<string, {registryName: ContractName; prelinkedAddress: s
   },
 }
 
+export function libraryRegistryName(linkName: string): ContractName | undefined {
+  return LIBRARIES[linkName]?.registryName
+}
+
 function linkReferences(
   object: string,
   explicit: Record<string, Record<string, ByteRange[]>> = {}
@@ -195,6 +199,12 @@ function artifactMatch(contractName: ContractName, outRoot: string) {
         .join(", ")}`
     )
   return selected[0]
+}
+
+export function loadDeploymentInterface(contract: ContractName): Interface {
+  const {artifact} = artifactMatch(contract, resolve(__dirname, "../out"))
+  if (!artifact.abi) throw new Error(`Missing Foundry ABI for ${contract}`)
+  return new Interface(artifact.abi)
 }
 
 const jsonFileCache = new Map<string, string[]>()
@@ -256,9 +266,7 @@ function findBuildInfoHash(outRoot: string, fullyQualifiedName: string): string 
   return hashes.get(fullyQualifiedName) ?? null
 }
 
-export function loadContractInterface(contractName: ContractName): Interface {
-  return new Interface(artifactMatch(contractName, resolve(__dirname, "../out")).artifact.abi as InterfaceAbi)
-}
+export {loadDeploymentInterface as loadContractInterface}
 
 export function loadArtifactFingerprint(
   contractName: ContractName,
@@ -334,7 +342,10 @@ function foundryLibraryArguments(deployment: DeploymentRegistry): string[] {
 
 export interface PreparedCandidateArtifacts {
   forgeBuildOptions: string[]
-  loadCreationCode(contractName: ContractName, constructorData?: string): ImplementationCreationCode
+  loadCreationCode(
+    contractName: ContractName,
+    constructorData?: string
+  ): ImplementationCreationCode & {forgeArtifactPath?: string}
 }
 
 export function prepareCandidateArtifacts(
@@ -344,7 +355,8 @@ export function prepareCandidateArtifacts(
 ): PreparedCandidateArtifacts {
   const names = [...new Set(contractNames)].sort()
   if (names.length === 0) throw new Error("At least one candidate artifact is required")
-  const canonicalOutRoot = resolve(__dirname, "../out")
+  const projectRoot = resolve(__dirname, "..")
+  const canonicalOutRoot = resolve(projectRoot, "out")
   const libraries = foundryLibraryArguments(deployment)
   const sources = [
     ...new Set([
@@ -363,7 +375,7 @@ export function prepareCandidateArtifacts(
   ]
   onProgress?.("Building linked candidate artifacts")
   const result = spawnSync("forge", ["build", ...sources, ...forgeBuildOptions], {
-    cwd: resolve(__dirname, ".."),
+    cwd: projectRoot,
     encoding: "utf8",
     maxBuffer: 50 * 1024 * 1024,
   })
@@ -380,6 +392,15 @@ export function prepareCandidateArtifacts(
     forgeBuildOptions,
     loadCreationCode(contractName: ContractName, constructorData = "0x") {
       const canonical = loadImplementationCreationCode(contractName, deployment, canonicalOutRoot, constructorData)
+      if (contractName === "bankFactory") {
+        // Deployment-wide library settings change the embedded BeaconProxy metadata and thus CREATE2 addresses.
+        // Use the exact artifact that inventory fingerprints, not the linked build's copy of the same contract.
+        if (canonical.libraryDependencies.length !== 0) {
+          throw new Error("BankFactory must have no library links to deploy its canonical artifact")
+        }
+        const {path} = artifactMatch(contractName, canonicalOutRoot)
+        return {...canonical, forgeArtifactPath: relative(projectRoot, path)}
+      }
       const prepared = loadImplementationCreationCode(contractName, deployment, outRoot, constructorData)
       return {...prepared, libraryDependencies: canonical.libraryDependencies}
     },
@@ -399,7 +420,8 @@ export function compareRuntimeBytecode(
   actualRuntime: string,
   implementationAddress: string,
   artifact: ArtifactFingerprint,
-  deployment: DeploymentRegistry
+  deployment: DeploymentRegistry,
+  expectedImmutables?: ReadonlyMap<number, string>
 ): BytecodeComparison {
   const actual = actualRuntime.toLowerCase()
   const desired = artifact.runtime.toLowerCase()
@@ -418,13 +440,17 @@ export function compareRuntimeBytecode(
   const immutables = artifact.immutableReferences.map((range) => {
     const actualValue = sliceBytes(actual, range.start, range.length)
     const self = paddedAddress(implementationAddress, range.length)
-    const isSelf = self !== null && actualValue === self
+    const expected = expectedImmutables
+      ? expectedImmutables.get(range.start) ?? null
+      : actualValue === self
+      ? self
+      : null
     return {
       start: range.start,
       length: range.length,
       actual: actualValue,
-      expected: isSelf ? self : null,
-      matches: isSelf ? true : null,
+      expected,
+      matches: expected === null ? null : actualValue === expected,
     }
   })
   const expectedSelfAddress = getAddress(implementationAddress)
@@ -519,6 +545,16 @@ export function compareRuntimeBytecode(
       reason: "An immutable is not the implementation self-address and has no declared desired value",
     }
   }
+  if (immutables.some(({matches}) => matches === false)) {
+    return {
+      classification: "immutable-drift",
+      artifactRuntimeHash,
+      linkedLibraries,
+      immutables,
+      selfAddresses,
+      reason: "Runtime immutable values differ from their declared values",
+    }
+  }
   if (
     artifact.metadataStart !== null &&
     actual.slice(2 + actualExecutableEnd * 2) !== desired.slice(2 + desiredExecutableEnd * 2)
@@ -538,6 +574,8 @@ export function compareRuntimeBytecode(
     linkedLibraries,
     immutables,
     selfAddresses,
-    reason: "Runtime matches after applying declared links, self-addresses, and UUPS self immutables",
+    reason: expectedImmutables
+      ? "Runtime matches after applying declared links and immutable values"
+      : "Runtime matches after applying declared links, self-addresses, and UUPS self immutables",
   }
 }

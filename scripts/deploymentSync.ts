@@ -12,6 +12,7 @@ import {
   renderFindings,
   renderPlanMarkdown,
 } from "./deploymentInventory"
+import {DEFAULT_GAME_DATA_LIMITS} from "./gameDataReconciliation"
 import {DEFAULT_SHOP_LIMITS} from "./shopReconciliation"
 import {simulateDeploymentPlan} from "./deploymentSimulation"
 import {
@@ -127,11 +128,11 @@ async function simulate(
 function readDeploymentPlan(path: string, deploymentId: string, chainId: number): DeploymentPlan {
   const value = JSON.parse(readFileSync(path, "utf8")) as Partial<DeploymentPlan>
   if (
-    value.schemaVersion !== 5 ||
+    value.schemaVersion !== 6 ||
+    !value.gameData?.limits ||
     !value.execution?.safeBatchLimits ||
     !value.upgrades ||
-    !value.shop?.limits ||
-    !value.gameData?.limits
+    !value.shop?.limits
   ) {
     throw new Error(`Unsupported or invalid deployment plan schema: ${path}`)
   }
@@ -286,11 +287,11 @@ async function main() {
     ...(reviewedPlan
       ? {
           allowRemovals: reviewedPlan.shop.limits.allowRemovals,
+          maxGameDataChanges: reviewedPlan.gameData.limits.maxChanges,
+          maxGameDataRemovals: reviewedPlan.gameData.limits.maxRemovals,
           maxChangedItems: reviewedPlan.shop.limits.maxChangedItems,
           maxRemovals: reviewedPlan.shop.limits.maxRemovals,
           maxAggregatePriceChange: BigInt(reviewedPlan.shop.limits.maxAggregatePriceChange),
-          maxGameDataChanges: reviewedPlan.gameData.limits.maxChangedItems,
-          maxGameDataRemovals: reviewedPlan.gameData.limits.maxRemovals,
           maxSafeOperations: reviewedPlan.execution.safeBatchLimits.maxOperations,
           maxSafeGas: BigInt(reviewedPlan.execution.safeBatchLimits.maxGas),
           reusableCandidates: Object.fromEntries(
@@ -301,11 +302,11 @@ async function main() {
         }
       : {
           allowRemovals: process.argv.includes("--allow-removals"),
+          maxGameDataChanges: integerOption("--max-game-data-changes", DEFAULT_GAME_DATA_LIMITS.maxChanges),
+          maxGameDataRemovals: integerOption("--max-game-data-removals", DEFAULT_GAME_DATA_LIMITS.maxRemovals),
           maxChangedItems: integerOption("--max-shop-changes", DEFAULT_SHOP_LIMITS.maxChangedItems),
           maxRemovals: integerOption("--max-shop-removals", DEFAULT_SHOP_LIMITS.maxRemovals),
           maxAggregatePriceChange: bigintOption("--max-shop-value-change", DEFAULT_SHOP_LIMITS.maxAggregatePriceChange),
-          maxGameDataChanges: integerOption("--max-game-data-changes", 100),
-          maxGameDataRemovals: integerOption("--max-game-data-removals", 10),
           maxSafeOperations: integerOption("--max-safe-operations", DEFAULT_SAFE_BATCH_LIMITS.maxOperations),
           maxSafeGas: bigintOption("--max-safe-gas", DEFAULT_SAFE_BATCH_LIMITS.maxGas),
         }),
@@ -544,7 +545,9 @@ async function main() {
       if (
         currentStatePlan.upgrades.candidates.length !== 0 ||
         currentStatePlan.upgrades.operations.length !== 0 ||
-        currentStatePlan.findings.some(({severity, code}) => severity === "error" && code !== "SHOP_CHANGE_BLOCKED")
+        currentStatePlan.findings.some(
+          ({severity, code}) => severity === "error" && code !== "SHOP_CHANGE_BLOCKED" && code !== "GAME_DATA_BLOCKED"
+        )
       ) {
         throw new Error("Completed upgrades do not align with the proposed registry; no addresses were promoted")
       }

@@ -5,8 +5,10 @@ import {join} from "path"
 import {describe, it} from "node:test"
 import {AbiCoder, Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddress} from "ethers"
 import {loadArtifactFingerprint, loadImplementationCreationCode, prepareCandidateArtifacts} from "./deploymentArtifacts"
+import deploymentArtifacts = require("./deploymentArtifacts")
 import {loadDeploymentRegistry} from "./deploymentRegistry"
 import {buildUpgradePlan, deployUpgradeCandidates, readCandidateJournal} from "./upgradeReconciliation"
+import type {UpgradeInventoryInput} from "./upgradeReconciliation"
 import type {ProposerFunding} from "./deploymentFunding"
 
 describe("implementation upgrade reconciliation", function () {
@@ -24,6 +26,10 @@ describe("implementation upgrade reconciliation", function () {
     getCode: async () => "0x",
   } as unknown as JsonRpcProvider
   const validation = () => ({status: "passed" as const, outputHash: "0xvalidation", output: "validated"})
+  const inventory = (name: UpgradeInventoryInput["name"], classification: UpgradeInventoryInput["classification"]) => {
+    const {kind, address} = deployment.contracts[name]
+    return {name, kind, address, implementationAddress: address, classification}
+  }
   const buildReinitializerPlan = (onchainVersion: number) => {
     const withReinitializer = structuredClone(deployment)
     withReinitializer.contracts.shop.reinitializer = {onchainVersion, targetVersion: 3, callData: "0x12345678"}
@@ -179,6 +185,108 @@ describe("implementation upgrade reconciliation", function () {
     )
   })
 
+  it("relinks aligned direct and transitive consumers in one candidate build", async function ({mock}) {
+    const fingerprint = loadArtifactFingerprint
+    const creationCode = loadImplementationCreationCode
+    // Model a library-to-library link. The proxy links below come from the real artifacts.
+    mock.method(deploymentArtifacts, "loadArtifactFingerprint", (name: UpgradeInventoryInput["name"]) => {
+      const artifact = fingerprint(name)
+      if (name === "playersLibrary") {
+        artifact.linkReferences.push({library: "EstforLibrary", start: 1, length: 20})
+      }
+      return artifact
+    })
+    mock.method(deploymentArtifacts, "loadImplementationCreationCode", (...args: Parameters<typeof creationCode>) => {
+      const creation = creationCode(...args)
+      if (args[0] === "playersLibrary") creation.libraryDependencies.push("estforLibrary")
+      return creation
+    })
+    const prepare = mock.method(
+      deploymentArtifacts,
+      "prepareCandidateArtifacts",
+      (_names: readonly UpgradeInventoryInput["name"][], desired: typeof deployment) => ({
+        forgeBuildOptions: [],
+        loadCreationCode: (name: UpgradeInventoryInput["name"], constructorData?: string) =>
+          loadImplementationCreationCode(name, desired, undefined, constructorData),
+      })
+    )
+    const inputs = [
+      inventory("raids", "exact-match"),
+      inventory("playersLibrary", "build-metadata-drift"),
+      inventory("clans", "exact-match"),
+      inventory("estforLibrary", "executable-drift"),
+      inventory("itemNFT", "exact-match"),
+      inventory("itemNFTLibrary", "executable-drift"),
+      inventory("shop", "exact-match"),
+    ]
+    const plan = await buildUpgradePlan(provider, deployment, 1, inputs, {
+      deployerAddress: deployer,
+      validate: validation,
+    })
+
+    assert.deepEqual(plan.blockedReasons, [])
+    assert.deepEqual(
+      plan.candidates.map(({contractName, nonce}) => [contractName, nonce]),
+      [
+        ["estforLibrary", 7],
+        ["playersLibrary", 8],
+        ["itemNFTLibrary", 9],
+        ["raids", 10],
+        ["clans", 11],
+        ["itemNFT", 12],
+      ]
+    )
+    assert.deepEqual(
+      plan.operations.map(({contractName}) => contractName),
+      ["raids", "clans", "itemNFT"]
+    )
+    assert.equal(prepare.mock.callCount(), 1)
+    const [names, desired] = prepare.mock.calls[0].arguments
+    assert.deepEqual([...names].sort(), [
+      "clans",
+      "estforLibrary",
+      "itemNFT",
+      "itemNFTLibrary",
+      "playersLibrary",
+      "raids",
+    ])
+    for (const [index, library] of [
+      [3, "playersLibrary"],
+      [4, "estforLibrary"],
+      [5, "itemNFTLibrary"],
+    ] as const) {
+      const {contractName, libraryDependencies, creationCodeHash} = plan.candidates[index]
+      assert.deepEqual(libraryDependencies, [library])
+      assert.equal(creationCodeHash, creationCode(contractName, desired).codeHash)
+      assert.notEqual(creationCodeHash, creationCode(contractName, deployment).codeHash)
+    }
+  })
+
+  it("blocks a library replacement if a consumer's artifact link is unknown", async function ({mock}) {
+    const fingerprint = loadArtifactFingerprint
+    mock.method(deploymentArtifacts, "loadArtifactFingerprint", (name: UpgradeInventoryInput["name"]) => ({
+      ...fingerprint(name),
+      linkReferences: [{library: "UndeclaredLibrary", start: 1, length: 20}],
+    }))
+    const prepare = mock.method(deploymentArtifacts, "prepareCandidateArtifacts", () => {
+      throw new Error("Candidate build must not run")
+    })
+    const plan = await buildUpgradePlan(
+      provider,
+      deployment,
+      1,
+      [inventory("estforLibrary", "executable-drift"), inventory("clans", "exact-match")],
+      {deployerAddress: deployer, validate: validation}
+    )
+
+    assert.deepEqual(plan.blockedReasons, [
+      "clans: linked library UndeclaredLibrary is not declared in the deployment registry",
+    ])
+    assert.deepEqual(plan.candidates, [])
+    assert.deepEqual(plan.operations, [])
+    assert.equal(prepare.mock.callCount(), 0)
+  })
+
   it("deploys changed Players delegates and reconciles all five addresses atomically", async function () {
     const delegateNames = [
       "playersImplQueueActions",
@@ -242,13 +350,12 @@ describe("implementation upgrade reconciliation", function () {
     assert.equal(call[1], "0x")
   })
 
-  it("derives implementation constructor data from readable chain state", async function () {
-    const endpoint = "0x2222222222222222222222222222222222222222"
-    const endpointInterface = new Interface(["function endpoint() view returns (address)"])
+  it("uses the declared Sonic endpoint for the Bridge constructor", async function () {
+    const endpoint = "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B"
     const bridgeProvider = {
       getTransactionCount: async () => 7,
       getCode: async () => "0x",
-      call: async () => endpointInterface.encodeFunctionResult("endpoint", [endpoint]),
+      call: async () => AbiCoder.defaultAbiCoder().encode(["address"], [endpoint]),
     } as unknown as JsonRpcProvider
     const bridge = {
       name: "bridge" as const,
@@ -268,6 +375,19 @@ describe("implementation upgrade reconciliation", function () {
       getAddress(AbiCoder.defaultAbiCoder().decode(["address"], plan.candidates[0].constructorData)[0]),
       getAddress(endpoint)
     )
+    const mismatched = await buildUpgradePlan(
+      {
+        ...bridgeProvider,
+        call: async () => AbiCoder.defaultAbiCoder().encode(["address"], [deployer]),
+      } as unknown as JsonRpcProvider,
+      deployment,
+      1,
+      [bridge],
+      {deployerAddress: deployer, validate: validation}
+    )
+    assert.equal(mismatched.candidates.length, 0)
+    assert.equal(mismatched.operations.length, 0)
+    assert.match(mismatched.blockedReasons.join("; "), /review the migration separately/)
   })
 
   it("recovers and verifies an interrupted candidate deployment before confirming it", async function () {

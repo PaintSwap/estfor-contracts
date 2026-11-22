@@ -3,12 +3,8 @@ import {execFileSync} from "child_process"
 import {readFileSync} from "fs"
 import {resolve} from "path"
 import {getAddress, Interface, JsonRpcProvider, keccak256, zeroPadValue} from "ethers"
-import {
-  ArtifactFingerprint,
-  BytecodeComparison,
-  compareRuntimeBytecode,
-  loadArtifactFingerprint,
-} from "./deploymentArtifacts"
+import {ArtifactFingerprint, BytecodeComparison, loadArtifactFingerprint} from "./deploymentArtifacts"
+import {compareDeploymentRuntime} from "./bridgeIdentity"
 import {
   CONTRACT_NAMES,
   ContractKind,
@@ -19,8 +15,6 @@ import {
 } from "./deploymentRegistry"
 import {buildShopPlan, deferShopPlanForUpgrade, hasShopStateGetter} from "./shopReconciliation"
 import type {ShopPlan, ShopPlanOptions} from "./shopReconciliation"
-import {buildGameDataPlan} from "./gameDataReconciliation"
-import type {GameDataPlan} from "./gameDataReconciliation"
 import type {DeploymentSimulationResult} from "./deploymentSimulation"
 import {
   EIP1967_IMPLEMENTATION_SLOT,
@@ -33,6 +27,8 @@ import type {ReconciliationOperation} from "./reconciliation"
 import {buildUpgradePlan} from "./upgradeReconciliation"
 import type {UpgradeCandidate, UpgradePlan, UpgradePlanOptions} from "./upgradeReconciliation"
 import {verifyDeploymentWiring} from "./deploymentWiring"
+import {gameDataContext} from "./gameDataAdapter"
+import {buildGameDataPlan, DEFAULT_GAME_DATA_LIMITS, syncAdaptersFor, type GameDataPlan} from "./gameDataReconciliation"
 import {DEPLOYMENT_GAS_MULTIPLIER} from "./deploymentFunding"
 
 const readInterface = new Interface([
@@ -77,7 +73,7 @@ export interface ContractInventory extends CodeInventory {
 }
 
 export interface DeploymentPlan {
-  schemaVersion: 5
+  schemaVersion: 6
   mode: "read-only"
   deploymentId: string
   chainId: number
@@ -115,10 +111,10 @@ export interface DeploymentPlan {
 }
 
 export interface DeploymentPlanOptions extends ShopPlanOptions, UpgradePlanOptions {
-  maxSafeOperations?: number
-  maxSafeGas?: bigint
   maxGameDataChanges?: number
   maxGameDataRemovals?: number
+  maxSafeOperations?: number
+  maxSafeGas?: bigint
 }
 
 interface LegacyManifest {
@@ -126,142 +122,7 @@ interface LegacyManifest {
   impls?: Record<string, {address?: string}>
 }
 
-const DOMAINS: DeploymentPlan["domains"] = [
-  {
-    name: "deployment-infrastructure",
-    policy: "managed",
-    reason: "Validated UUPS and beacon implementations are reconciled through deployer candidates and Safe upgrades",
-  },
-  {
-    name: "items",
-    policy: "unmanaged",
-    reason: "Contract reads and bounded uint16 key discovery are ready; the deployment adapter is not implemented",
-  },
-  {
-    name: "quests",
-    policy: "unmanaged",
-    reason:
-      "Quest, minimum-requirement, and bounded uint16 key reads are ready; the deployment adapter is not implemented",
-  },
-  {
-    name: "world-actions",
-    policy: "unmanaged",
-    reason: "Action and choice reads are ready, but action deletion and the deployment adapter are unavailable",
-  },
-  {name: "shop", policy: "managed", reason: "Buyable prices and unsellable flags are reconciled exactly"},
-  {
-    name: "orderbook-token-constraints",
-    policy: "unmanaged",
-    reason: "Desired keys are readable, but arbitrary uint256 keys have no complete discovery or removal",
-  },
-  {
-    name: "clan-tiers",
-    policy: "unmanaged",
-    reason: "Tier reads and complete uint8 discovery are ready, but removal and the deployment adapter are unavailable",
-  },
-  {
-    name: "instant-actions",
-    policy: "unmanaged",
-    reason: "Contract reads, finite-type discovery, and mutations are ready; the deployment adapter is not implemented",
-  },
-  {
-    name: "instant-vrf-actions",
-    policy: "unmanaged",
-    reason: "Action and strategy data reads are ready; the deployment adapter is not implemented",
-  },
-  {
-    name: "passive-actions",
-    policy: "unmanaged",
-    reason: "Action and reward reads are ready, but removal and the deployment adapter are unavailable",
-  },
-  {
-    name: "cosmetics",
-    policy: "unmanaged",
-    reason:
-      "Contract reads, bounded uint16 discovery, and mutations are ready; the deployment adapter is not implemented",
-  },
-  {
-    name: "avatars",
-    policy: "unmanaged",
-    reason: "Known IDs are readable and writable, but arbitrary uint256 setter keys have no complete discovery",
-  },
-  {
-    name: "xp-threshold-rewards",
-    policy: "unmanaged",
-    reason: "Configured rewards are completely readable, but removal and the deployment adapter are unavailable",
-  },
-  {
-    name: "full-attire-bonuses",
-    policy: "unmanaged",
-    reason: "Finite Skill-key reads are ready, but stale-value removal and the deployment adapter are unavailable",
-  },
-  {
-    name: "daily-and-weekly-rewards",
-    policy: "unmanaged",
-    reason: "Desired tiers are readable, but arbitrary uint256 tier keys prevent complete stale-pool discovery",
-  },
-  {
-    name: "base-pets",
-    policy: "unmanaged",
-    reason:
-      "Metadata and bounded uint24 discovery are ready, but removal and enhancement-skill changes are unavailable and no adapter exists",
-  },
-  {
-    name: "raids",
-    policy: "unmanaged",
-    reason:
-      "Combat IDs and known base raids are readable, but arbitrary uint256 base-raid keys are not fully discoverable, removal is unavailable, and no adapter exists",
-  },
-  {
-    name: "territories",
-    policy: "unmanaged",
-    reason:
-      "Configuration is readable after runtime normalization, but removed ID gaps cannot be restored, the skill setter appends, and no adapter exists",
-  },
-  {
-    name: "pvp-battle-skills",
-    policy: "unmanaged",
-    reason: "Skills and comparison count are readable, but the setter appends and no deployment adapter exists",
-  },
-  {
-    name: "locked-vault-battle-skills",
-    policy: "unmanaged",
-    reason: "Skills are readable, but the setter appends and no deployment adapter exists",
-  },
-  {
-    name: "promotions",
-    policy: "unmanaged",
-    reason: "Finite Promotion-key reads and mutations exist, but desired data is not centralized and no adapter exists",
-  },
-  {
-    name: "activity-point-calculations",
-    policy: "unmanaged",
-    reason:
-      "Finite ActivityType-key reads and writes are ready, but desired data is not centralized and no adapter exists",
-  },
-  {
-    name: "global-events",
-    policy: "unmanaged",
-    reason:
-      "Configuration reads and reversible disabling exist, but historical scripts do not define one canonical release schedule",
-  },
-  {
-    name: "black-market-collections",
-    policy: "unmanaged",
-    reason:
-      "Configuration-only edits exist, but managed collection IDs and release intent must be separated from initial stock/activity",
-  },
-  {
-    name: "session-subsidy-limits",
-    policy: "unmanaged",
-    reason: "Desired keys are readable, but arbitrary contract-selector keys have no complete stale-entry discovery",
-  },
-  {
-    name: "shop-supporter-packs",
-    policy: "unmanaged",
-    reason: "Inventory-preserving configuration APIs exist, but canonical pack IDs and fixed schedules must be defined",
-  },
-]
+const releaseDomains = ["promotions", "global-events", "shop-supporter-packs"]
 
 function sha256(value: string | Buffer): string {
   return `0x${createHash("sha256").update(value).digest("hex")}`
@@ -348,7 +209,7 @@ async function inventoryImplementation(
     }
   }
   const artifact = loadArtifactFingerprint(name)
-  const comparison = compareRuntimeBytecode(code, address, artifact, deployment)
+  const comparison = compareDeploymentRuntime(name, code, address, artifact, deployment)
   const implementationFound = manifestImplementations.has(address.toLowerCase())
   if (!implementationFound)
     findings.push({
@@ -451,7 +312,7 @@ async function inventoryContract(
     )
   } else {
     const artifact = loadArtifactFingerprint(name)
-    const comparison = compareRuntimeBytecode(code, address, artifact, deployment)
+    const comparison = compareDeploymentRuntime(name, code, address, artifact, deployment)
     const {runtime: _runtime, metadataStart: _metadataStart, ...reportedArtifact} = artifact
     implementation = {
       ...codeInventory(address, code),
@@ -605,34 +466,31 @@ export async function buildDeploymentPlan(
   for (const reason of shop.blockedReasons) {
     findings.push({severity: "error", code: "SHOP_CHANGE_BLOCKED", subject: "shop", message: reason})
   }
-  const gameData = await buildGameDataPlan(provider, deployment, block.number, upgrades.operations, {
-    allowRemovals: options.allowRemovals,
-    maxChangedItems: options.maxGameDataChanges,
-    maxRemovals: options.maxGameDataRemovals,
-    onProgress: options.onProgress,
-  })
-  for (const reason of gameData.blockedReasons) {
-    findings.push({severity: "error", code: "GAME_DATA_CHANGE_BLOCKED", subject: "game-data", message: reason})
-  }
-  const implemented = new Set(gameData.domains.map(({domain}) => domain))
-  const domains: DeploymentPlan["domains"] = [
-    ...DOMAINS.filter(
-      ({name}) => !implemented.has(name) && !["daily-and-weekly-rewards", "orderbook-token-constraints"].includes(name)
-    ),
-    ...gameData.domains.map((domain) => ({
-      name: domain.domain,
-      policy: domain.readStatus === "available" ? ("managed" as const) : ("unmanaged" as const),
-      reason: `${domain.readStatus}; ${domain.policy}; discovery ${domain.completeness}. ${(domain.notes ?? []).join(
-        " "
-      )}`,
-    })),
-  ]
-  options.onProgress?.(
-    `Deployment plan built with ${upgrades.candidates.length} candidates and ${
-      upgrades.operations.length + shop.operations.length + gameData.operations.length
-    } operations`
+  const gameData = await buildGameDataPlan(
+    gameDataContext(provider, deployment, block.number),
+    upgrades.operations.length > 0 || upgrades.candidates.length > 0 || upgrades.blockedReasons.length > 0,
+    {
+      allowRemovals: options.allowRemovals ?? false,
+      maxChanges: options.maxGameDataChanges ?? DEFAULT_GAME_DATA_LIMITS.maxChanges,
+      maxRemovals: options.maxGameDataRemovals ?? DEFAULT_GAME_DATA_LIMITS.maxRemovals,
+    },
+    options.onProgress,
+    syncAdaptersFor(provider, deployment, block.number)
   )
-
+  for (const message of gameData.blockedReasons)
+    findings.push({severity: "error", code: "GAME_DATA_BLOCKED", subject: "game-data", message})
+  const domains: DeploymentPlan["domains"] = [
+    {name: "deployment-infrastructure", policy: "managed", reason: "Validated candidates and Safe upgrades"},
+    {name: "shop", policy: "managed", reason: "Buyable prices and unsellable flags"},
+    ...gameData.domains.map(({domain, scope}) => ({name: domain, policy: "managed" as const, reason: scope})),
+    ...releaseDomains
+      .filter((name) => !gameData.domains.some((d) => d.domain === name))
+      .map((name) => ({name, policy: "unmanaged" as const, reason: "No release manifest for this deployment"})),
+  ]
+  const operations = [...upgrades.operations, ...gameData.operations, ...shop.operations]
+  options.onProgress?.(
+    `Deployment plan built with ${upgrades.candidates.length} candidates and ${operations.length} operations`
+  )
   const classifications: Record<string, number> = {}
   for (const contract of contracts) {
     if (!contract.implementation) continue
@@ -640,7 +498,7 @@ export async function buildDeploymentPlan(
     classifications[classification] = (classifications[classification] ?? 0) + 1
   }
   const withoutHash: Omit<DeploymentPlan, "planHash"> = {
-    schemaVersion: 5,
+    schemaVersion: 6,
     mode: "read-only",
     deploymentId: deployment.deploymentId,
     chainId: deployment.chainId,
@@ -651,7 +509,10 @@ export async function buildDeploymentPlan(
     inputs: {
       registryIntentHash: hashDeploymentRegistryIntent(deployment),
       sourceDataHash: sha256(
-        canonical({shop: shop.desired, gameData: gameData.domains.map(({domain, desired}) => ({domain, desired}))})
+        canonical({
+          shop: shop.desired,
+          gameData: gameData.domains.map(({domain, desiredHash}) => ({domain, desiredHash})),
+        })
       ),
       gitRevision: execFileSync("git", ["rev-parse", "HEAD"], {encoding: "utf8"}).trim(),
       openZeppelinManifestHash: sha256(manifestRaw),
@@ -665,10 +526,10 @@ export async function buildDeploymentPlan(
     contracts,
     externals,
     domains,
+    gameData,
     upgrades,
     shop,
-    gameData,
-    operations: [...upgrades.operations, ...shop.operations, ...gameData.operations],
+    operations,
     pendingOperationIds: [],
     pendingCandidates: [],
     simulation: null,
@@ -729,21 +590,24 @@ export function buildRemainderPlan(plan: DeploymentPlan, pendingOperationIds: Re
       operations: upgradeOperations,
       candidates: activeCandidates,
     },
+    ...(plan.gameData && {
+      gameData: {
+        ...plan.gameData,
+        operations: plan.gameData.operations.filter(keepOperation),
+        domains: plan.gameData.domains.map((domain) => ({
+          ...domain,
+          pendingKeys: [
+            ...new Set([
+              ...(domain.pendingKeys ?? []),
+              ...plan.gameData.operations
+                .filter((op) => op.domain === domain.domain && !keepOperation(op))
+                .map((op) => op.resource),
+            ]),
+          ],
+        })),
+      },
+    }),
     shop: {...plan.shop, operations: plan.shop.operations.filter(keepOperation)},
-    gameData: {
-      ...plan.gameData,
-      operations: plan.gameData.operations.filter(keepOperation),
-      domains: plan.gameData.domains.map((domain) => ({
-        ...domain,
-        operations: domain.operations.filter(keepOperation),
-        pendingKeys: [
-          ...new Set([
-            ...(domain.pendingKeys ?? []),
-            ...domain.operations.filter((op) => !keepOperation(op)).map((op) => op.resource),
-          ]),
-        ],
-      })),
-    },
     operations: plan.operations.filter(keepOperation),
     pendingOperationIds: allPendingOperationIds,
     pendingCandidates,
@@ -837,24 +701,26 @@ export function renderPlanMarkdown(plan: DeploymentPlan): string {
           ...plan.shop.changes.unsellableItems.remove.map((tokenId) => `- Unsellable flag ${tokenId}`),
         ]),
     "",
-    "## Game data reconciliation",
-    "",
-    "| Domain | Read status | Policy / discovery | Add | Update | Remove |",
-    "| --- | --- | --- | ---: | ---: | ---: |",
-    ...plan.gameData.domains.map(
-      (d) =>
-        `| ${d.domain} | ${d.readStatus} | ${d.policy} / ${d.completeness} | ${d.changes.add.length} | ${d.changes.update.length} | ${d.changes.remove.length} |`
-    ),
-    "",
-    ...plan.gameData.domains.flatMap((d) => [
-      ...(d.notes ?? []).map((note) => `- **${d.domain}:** ${note}`),
-      ...(d.pendingKeys?.length
-        ? [
-            `- **${d.domain}:** ${d.pendingKeys.length} keys await pending Safe calls; their final postconditions are not verified by this remainder plan.`,
-          ]
-        : []),
-    ]),
-    "",
+    ...(plan.gameData
+      ? [
+          "## Game data",
+          "",
+          ...plan.gameData.domains.flatMap(({domain, status, scope, changes, pendingKeys}) => [
+            `- **${domain}**: ${
+              status === "available"
+                ? `${changes.length} changed`
+                : status === "deferred"
+                ? "deferred until infrastructure is aligned"
+                : "read failed"
+            }. ${scope}`,
+            ...changes.map(({key, action}) => `  - ${action} ${key}`),
+            ...(pendingKeys?.length
+              ? [`  - ${pendingKeys.length} keys await pending Safe calls and are not verified by this remainder.`]
+              : []),
+          ]),
+          "",
+        ]
+      : []),
     ...gasLines,
     "## Implementation upgrades",
     "",

@@ -15,6 +15,7 @@ import {
   deferShopPlanForUpgrade,
   diffShop,
   hasShopStateGetter,
+  readCurrentShop,
   verifyShopPostconditions,
 } from "./shopReconciliation"
 
@@ -96,6 +97,34 @@ describe("Shop reconciliation", function () {
     ]) {
       assert.equal(actual.getFunction(name)!.selector, expected.getFunction(name)!.selector, name)
     }
+  })
+
+  it("reads all 64 Shop pages in bounded parallel batches at one block, preserving token order", async function () {
+    const abi = new Interface(SHOP_RECONCILIATION_ABI)
+    let active = 0,
+      peak = 0
+    const starts: number[] = []
+    const reader = {
+      async call({data, blockTag}: {data: string; blockTag: number}) {
+        assert.equal(blockTag, 123)
+        const [start, end] = abi.decodeFunctionData("getShopItemStates", data).map(Number)
+        assert.equal(end - start, 1024)
+        starts.push(start)
+        peak = Math.max(peak, ++active)
+        // Complete later pages first so completion order cannot determine record order.
+        await new Promise((resolve) => setTimeout(resolve, start % 8192 === 0 ? 4 : 1))
+        active--
+        return abi.encodeFunctionResult("getShopItemStates", [[[start, 1n, false]]])
+      },
+    } as unknown as JsonRpcProvider
+    const rows = await readCurrentShop(reader, deployment, 123)
+    const expected = Array.from({length: 64}, (_, i) => i * 1024)
+    assert.deepEqual(starts, expected)
+    assert.deepEqual(
+      rows.map((row) => row.tokenId),
+      expected
+    )
+    assert.equal(peak, 8)
   })
 
   it("detects getter support from deployed implementation code", function () {

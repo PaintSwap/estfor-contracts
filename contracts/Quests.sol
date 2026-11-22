@@ -17,7 +17,7 @@ import {IActivityPoints, IActivityPointsCaller, ActivityType} from "./ActivityPo
 // solhint-disable-next-line no-global-import
 import "./globals/all.sol";
 
-/// @custom:oz-upgrades-from QuestsV1
+/// @custom:oz-upgrades-from QuestsV2
 contract Quests is UUPSUpgradeable, OwnableUpgradeable, IQuests {
   using Math for uint256;
   using BitMaps for BitMaps.BitMap;
@@ -485,21 +485,10 @@ contract Quests is UUPSUpgradeable, OwnableUpgradeable, IQuests {
   function _addQuest(QuestInput calldata quest, MinimumRequirement[3] calldata minimumRequirements) private {
     _checkQuest(quest);
 
-    bool anyMinimumRequirement;
-    uint256 bounds = minimumRequirements.length;
-    for (uint256 i; i < bounds; ++i) {
-      if (minimumRequirements[i].skill != Skill.NONE) {
-        anyMinimumRequirement = true;
-        break;
-      }
-    }
-
-    if (anyMinimumRequirement) {
-      _minimumRequirements[quest.questId] = minimumRequirements;
-    }
-
     require(!_questExists(quest.questId), QuestWithIdAlreadyExists());
 
+    // A removed quest can leave old requirement slots behind. Always write all three slots on add.
+    _minimumRequirements[quest.questId] = minimumRequirements;
     _allFixedQuests[quest.questId] = _packQuest(quest);
   }
 

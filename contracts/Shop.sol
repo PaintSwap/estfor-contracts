@@ -13,7 +13,7 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IActivityPoints, IActivityPointsCaller, ActivityType} from "./ActivityPoints/interfaces/IActivityPoints.sol";
 
 // The contract allows items to be bought/sold
-/// @custom:oz-upgrades-from ShopV2
+/// @custom:oz-upgrades-from ShopV3
 contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
   using SafeERC20 for IERC20;
 
@@ -39,6 +39,7 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
   event SetPromotionDiscountPercentage(uint8 promotionDiscountPercentage);
   event BuySupporterPack(address buyer, address to, uint24 packId, uint256 totalPrice, uint16 amount);
   event SetSupporterPacks(uint24[] packIds, SupporterPack[] packs);
+  event SetSupporterPackOffer(uint24 indexed packId, uint80 offeredPrice);
 
   error LengthMismatch();
   error LengthEmpty();
@@ -63,6 +64,8 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
   error SupporterPackTokenNotSet();
   error SupporterPackAmountZero();
   error SupporterPackRecipientZero();
+  error SupporterPackNotConfigured();
+  error SupporterPackConfigurationChanged();
   error InvalidStateReadRange();
 
   struct ShopItem {
@@ -82,6 +85,14 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
     uint16[] itemTokenIds;
     uint16[] itemQuantities;
     uint16 amountRemaining;
+    uint32 startTimestamp;
+    uint96 brushToGive;
+  }
+
+  struct SupporterPackOfferConfig {
+    uint80 offeredPrice; // Zero disables purchases.
+    uint16[] itemTokenIds;
+    uint16[] itemQuantities;
     uint32 startTimestamp;
     uint96 brushToGive;
   }
@@ -120,6 +131,7 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
   uint8 private _promotionDiscountPercentage;
   mapping(uint24 packId => SupporterPack pack) private _packPrices;
   address private _supporterPackToken; // usdc
+  mapping(uint24 packId => bool known) private _disabledSupporterPackOffers;
 
   /// @custom:oz-upgrades-unsafe-allow constructor
   constructor() {
@@ -497,6 +509,28 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
       SupporterPackConfig(pack.price, pack.itemTokenIds, pack.itemQuantities, pack.startTimestamp, pack.brushToGive);
   }
 
+  /// @notice Returns the configuration of a known pack, including disabled packs, without remaining inventory.
+  /// @dev A false `configured` value does not prove that the ID was never used.
+  function getSupporterPackOfferConfig(
+    uint24 packId
+  ) public view returns (bool configured, SupporterPackOfferConfig memory config) {
+    SupporterPack storage pack = _packPrices[packId];
+    config = SupporterPackOfferConfig(
+      pack.price,
+      pack.itemTokenIds,
+      pack.itemQuantities,
+      pack.startTimestamp,
+      pack.brushToGive
+    );
+    configured =
+      pack.price != 0 ||
+      pack.itemTokenIds.length != 0 ||
+      pack.itemQuantities.length != 0 ||
+      pack.startTimestamp != 0 ||
+      pack.brushToGive != 0 ||
+      _disabledSupporterPackOffers[packId];
+  }
+
   /// @notice Scan [start, end), at most 1024 IDs. Sold-out packs remain configured.
   function getSupporterPackIds(uint256 start, uint256 end) external view returns (uint24[] memory ids) {
     require(
@@ -524,6 +558,7 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
     pack.itemQuantities = config.itemQuantities;
     pack.startTimestamp = config.startTimestamp;
     pack.brushToGive = config.brushToGive;
+    delete _disabledSupporterPackOffers[packId];
     emit SetSupporterPackConfig(packId, config);
   }
 
@@ -531,12 +566,28 @@ contract Shop is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
     require(_packPrices[packId].price != 0, ShopItemDoesNotExist());
     // Price is the purchase gate. Keep inventory so reconfiguration cannot replenish it.
     _packPrices[packId].price = 0;
+    _disabledSupporterPackOffers[packId] = true;
     emit RemoveSupporterPack(packId);
   }
 
+  /// @notice Updates only the offered price of a known pack. Zero disables purchases.
+  /// @param expectedConfigHash The hash of `abi.encode(config)` from `getSupporterPackOfferConfig`.
+  function setSupporterPackOffer(uint24 packId, uint80 offeredPrice, bytes32 expectedConfigHash) external onlyOwner {
+    (bool configured, SupporterPackOfferConfig memory config) = getSupporterPackOfferConfig(packId);
+    require(configured, SupporterPackNotConfigured());
+    require(keccak256(abi.encode(config)) == expectedConfigHash, SupporterPackConfigurationChanged());
+
+    // A disabled legacy record can otherwise become indistinguishable from an empty slot.
+    _disabledSupporterPackOffers[packId] = offeredPrice == 0;
+    _packPrices[packId].price = offeredPrice;
+    emit SetSupporterPackOffer(packId, offeredPrice);
+  }
+
+  /// @dev Legacy full-record setter. It can replace remaining inventory and is not for reconciliation.
   function setSupporterPacks(uint24[] calldata packIds, SupporterPack[] calldata packs) external onlyOwner {
     require(packIds.length == packs.length, LengthMismatch());
     for (uint256 i; i < packIds.length; ++i) {
+      delete _disabledSupporterPackOffers[packIds[i]];
       _packPrices[packIds[i]] = packs[i];
     }
     emit SetSupporterPacks(packIds, packs);

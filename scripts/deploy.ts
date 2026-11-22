@@ -99,7 +99,7 @@ import {ACTIVITY_TICKET2, SONIC_GEM_TICKET2, whitelistedAdmins} from "@paintswap
 import {allShopItems, allShopItemsBeta} from "./data/shopItems"
 import {allFullAttireBonuses} from "./data/fullAttireBonuses"
 import {allXPThresholdRewards} from "./data/xpThresholdRewards"
-import {avatarIds, avatarInfos} from "./data/avatars"
+import {getAvatarSeedArgs} from "./data/avatars"
 import {cosmeticTokenIds, cosmeticInfos} from "./data/cosmetics"
 import {allQuestsMinRequirements, allQuests} from "./data/quests"
 import {allClanTiers, allClanTiersBeta} from "./data/clans"
@@ -1233,7 +1233,7 @@ async function main() {
   await tx.wait()
   console.log("Set daily rewards enabled")
 
-  tx = await playerNFT.setAvatars(avatarIds, avatarInfos)
+  tx = await playerNFT.setAvatars(...getAvatarSeedArgs())
   await tx.wait()
   console.log("Add avatars")
 

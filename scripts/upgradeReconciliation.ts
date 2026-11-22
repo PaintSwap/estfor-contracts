@@ -3,10 +3,12 @@ import {spawnSync} from "child_process"
 import {appendFileSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from "fs"
 import {tmpdir} from "os"
 import {join, resolve} from "path"
-import {AbiCoder, Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddress, keccak256} from "ethers"
+import {Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddress, keccak256} from "ethers"
+import {bridgeConstructorData, compareDeploymentRuntime} from "./bridgeIdentity"
 import {
   BytecodeClassification,
   compareRuntimeBytecode,
+  libraryRegistryName,
   loadArtifactFingerprint,
   loadImplementationCreationCode,
   prepareCandidateArtifacts,
@@ -125,6 +127,40 @@ function isAlignedRuntime(classification: BytecodeClassification): boolean {
   return classification === "exact-match" || classification === "build-metadata-drift"
 }
 
+function selectUpgradeContracts(contracts: readonly UpgradeInventoryInput[]): UpgradeInventoryInput[] {
+  const drift = contracts.filter(({classification}) => requiresUpgrade(classification))
+  const replacedLibraries = drift.filter(({kind}) => kind === "library").map(({name}) => name)
+  if (replacedLibraries.length === 0) return drift
+
+  const consumersByLibrary = new Map<ContractName, UpgradeInventoryInput[]>()
+  for (const contract of contracts) {
+    if (!isAlignedRuntime(contract.classification)) continue
+    try {
+      const links = new Set(loadArtifactFingerprint(contract.name).linkReferences.map(({library}) => library))
+      for (const link of links) {
+        const library = libraryRegistryName(link)
+        if (!library) throw new Error(`linked library ${link} is not declared in the deployment registry`)
+        const consumers = consumersByLibrary.get(library)
+        if (consumers) consumers.push(contract)
+        else consumersByLibrary.set(library, [contract])
+      }
+    } catch (error) {
+      throw new Error(`${contract.name}: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  const selected = new Set(drift.map(({name}) => name))
+  // A relinked library also gets a new address, so follow its consumers too.
+  for (let index = 0; index < replacedLibraries.length; index++) {
+    for (const consumer of consumersByLibrary.get(replacedLibraries[index]) ?? []) {
+      if (selected.has(consumer.name)) continue
+      selected.add(consumer.name)
+      if (consumer.kind === "library") replacedLibraries.push(consumer.name)
+    }
+  }
+  return contracts.filter(({name}) => selected.has(name))
+}
+
 function resolveReinitializerCallData(deployment: DeploymentRegistry, contractName: ContractName): string {
   const reinitializer = deployment.contracts[contractName].reinitializer
   if (reinitializer === null) return "0x"
@@ -152,24 +188,17 @@ async function candidateRuntimeMatches(
   constructorData: string,
   blockTag?: number
 ): Promise<boolean> {
+  if (contractName === "bridge" && constructorData?.toLowerCase() !== bridgeConstructorData(deployment)) return false
   const code = await provider.getCode(candidateAddress, blockTag)
   if (code === "0x") return false
-  const comparison = compareRuntimeBytecode(code, candidateAddress, loadArtifactFingerprint(contractName), deployment)
-  if (isAlignedRuntime(comparison.classification)) return true
-  if (
-    contractName !== "bridge" ||
-    constructorData === "0x" ||
-    comparison.classification !== "unknown" ||
-    comparison.reason !== "An immutable is not the implementation self-address and has no declared desired value"
+  const comparison = compareDeploymentRuntime(
+    contractName,
+    code,
+    candidateAddress,
+    loadArtifactFingerprint(contractName),
+    deployment
   )
-    return false
-  const expectedEndpoint = getAddress(AbiCoder.defaultAbiCoder().decode(["address"], constructorData)[0])
-  const result = await provider.call({
-    to: candidateAddress,
-    data: upgradeInterface.encodeFunctionData("endpoint"),
-    blockTag,
-  })
-  return getAddress(upgradeInterface.decodeFunctionResult("endpoint", result)[0]) === expectedEndpoint
+  return isAlignedRuntime(comparison.classification)
 }
 
 export async function buildUpgradePlan(
@@ -184,26 +213,32 @@ export async function buildUpgradePlan(
   const candidates: UpgradeCandidate[] = []
   const operations: UpgradeOperation[] = []
   const byName = new Map(contracts.map((contract) => [contract.name, contract]))
-  const drift = contracts.filter(({classification}) => requiresUpgrade(classification))
-  const unknown = contracts.filter(({classification}) => classification === "unknown")
-  for (const contract of unknown) {
-    blockedReasons.push(`${contract.name}: bytecode comparison is unknown`)
+  for (const contract of contracts) {
+    if (contract.classification === "unknown") blockedReasons.push(`${contract.name}: bytecode comparison is unknown`)
   }
+  if (blockedReasons.length !== 0) return {candidates, operations, blockedReasons, validationFailures}
 
-  const upgradeable = drift.filter(
+  let selected: UpgradeInventoryInput[]
+  try {
+    selected = selectUpgradeContracts(contracts)
+  } catch (error) {
+    blockedReasons.push(error instanceof Error ? error.message : String(error))
+    return {candidates, operations, blockedReasons, validationFailures}
+  }
+  const upgradeable = selected.filter(
     (contract): contract is UpgradeInventoryInput & {kind: "uups" | "beacon"} =>
       contract.kind === "uups" || contract.kind === "beacon"
   )
-  const libraries = drift.filter(
+  const libraries = selected.filter(
     (contract): contract is UpgradeInventoryInput & {kind: "library"} => contract.kind === "library"
   )
-  const implementations = drift.filter(
+  const implementations = selected.filter(
     (contract): contract is UpgradeInventoryInput & {kind: "implementation"} => contract.kind === "implementation"
   )
   options.onProgress?.(
-    `Upgrade comparison found ${upgradeable.length} upgradeable contracts, ${libraries.length} libraries, and ${implementations.length} Players implementations with drift`
+    `Upgrade selection found ${upgradeable.length} upgradeable contracts, ${libraries.length} libraries, and ${implementations.length} Players implementations requiring deployment`
   )
-  if (upgradeable.length === 0 && libraries.length === 0 && implementations.length === 0) {
+  if (selected.length === 0) {
     return {candidates, operations, blockedReasons, validationFailures}
   }
   if (!options.deployerAddress) {
@@ -223,6 +258,7 @@ export async function buildUpgradePlan(
       blockedReasons.push(`${library.name}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
+  if (blockedReasons.length !== 0) return {candidates, operations, blockedReasons, validationFailures}
   const orderedLibraries: typeof libraries = []
   const visiting = new Set<ContractName>()
   const visited = new Set<ContractName>()
@@ -241,8 +277,8 @@ export async function buildUpgradePlan(
   try {
     for (const library of libraries) visitLibrary(library)
   } catch (error) {
-    orderedLibraries.length = 0
     blockedReasons.push(error instanceof Error ? error.message : String(error))
+    return {candidates, operations, blockedReasons, validationFailures}
   }
 
   const desiredDeployment = structuredClone(deployment)
@@ -256,17 +292,15 @@ export async function buildUpgradePlan(
       candidateAddress: getAddress(reusable?.candidateAddress ?? getCreateAddress({from: deployer, nonce})),
     }
   }
-  const plannedLibraries = orderedLibraries.flatMap((contract) => {
-    if (!libraryCreations.has(contract.name)) return []
+  const plannedLibraries = orderedLibraries.map((contract) => {
     const allocation = allocateCandidate(contract.name)
-    const {candidateAddress} = allocation
-    desiredDeployment.contracts[contract.name].nextAddress = candidateAddress
-    return [{contract, ...allocation}]
+    desiredDeployment.contracts[contract.name].nextAddress = allocation.candidateAddress
+    return {contract, ...allocation}
   })
   let artifacts: ReturnType<typeof prepareCandidateArtifacts>
   try {
     artifacts = prepareCandidateArtifacts(
-      drift.map(({name}) => name),
+      selected.map(({name}) => name),
       desiredDeployment,
       options.onProgress
     )
@@ -274,10 +308,21 @@ export async function buildUpgradePlan(
     blockedReasons.push(error instanceof Error ? error.message : String(error))
     return {candidates, operations, blockedReasons, validationFailures}
   }
+  const assertAlignedLibraries = (creation: ReturnType<typeof loadImplementationCreationCode>): void => {
+    for (const libraryName of creation.libraryDependencies) {
+      const candidate = candidates.find(({contractName, kind}) => contractName === libraryName && kind === "library")
+      if (candidate) continue
+      const library = byName.get(libraryName)
+      if (libraryByName.has(libraryName) || !library || !isAlignedRuntime(library.classification)) {
+        throw new Error(`desired library ${libraryName} is not aligned`)
+      }
+    }
+  }
   for (const {contract, reusable, nonce, candidateAddress} of plannedLibraries) {
     options.onProgress?.(`Preparing library candidate ${contract.name}`)
     try {
       const creation = artifacts.loadCreationCode(contract.name)
+      assertAlignedLibraries(creation)
       let status: UpgradeCandidate["status"] = "planned"
       if (reusable) {
         const code = await provider.getCode(candidateAddress, blockTag)
@@ -312,16 +357,6 @@ export async function buildUpgradePlan(
       })
     } catch (error) {
       blockedReasons.push(`${contract.name}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-
-  const assertAlignedLibraries = (creation: ReturnType<typeof loadImplementationCreationCode>): void => {
-    for (const libraryName of creation.libraryDependencies) {
-      const library = byName.get(libraryName)
-      const candidate = candidates.find(({contractName, kind}) => contractName === libraryName && kind === "library")
-      if (!candidate && (!library || !isAlignedRuntime(library.classification))) {
-        throw new Error(`desired library ${libraryName} is not aligned`)
-      }
     }
   }
 
@@ -376,15 +411,20 @@ export async function buildUpgradePlan(
     options.onProgress?.(`Preparing and validating upgrade candidate ${contract.name}`)
     try {
       const upgradeCallData = contract.kind === "uups" ? resolveReinitializerCallData(deployment, contract.name) : "0x"
-      let constructorData = "0x"
+      const constructorData = contract.name === "bridge" ? bridgeConstructorData(deployment) : "0x"
       if (contract.name === "bridge") {
-        const result = await provider.call({
+        // An ordinary implementation upgrade must not also migrate the active bridge endpoint.
+        const observed = await provider.call({
           to: contract.address,
           data: upgradeInterface.encodeFunctionData("endpoint"),
           blockTag,
         })
-        const endpoint = getAddress(upgradeInterface.decodeFunctionResult("endpoint", result)[0])
-        constructorData = AbiCoder.defaultAbiCoder().encode(["address"], [endpoint])
+        const [endpoint] = upgradeInterface.decodeFunctionResult("endpoint", observed)
+        if (getAddress(endpoint) !== getAddress(constructorData.slice(-40))) {
+          throw new Error(
+            `Active Bridge endpoint ${endpoint} differs from the declared Sonic endpoint; review the migration separately`
+          )
+        }
       }
       const creation = artifacts.loadCreationCode(contract.name, constructorData)
       assertAlignedLibraries(creation)
@@ -697,6 +737,9 @@ export async function deployUpgradeCandidates(
     onProgress?.(`Checking candidate ${candidate.contractName} (${index + 1}/${candidates.length})`)
     if (candidate.deployer !== deployer) throw new Error(`Candidate ${candidate.contractName} uses another deployer`)
     const constructorData = candidate.constructorData ?? "0x"
+    if (candidate.contractName === "bridge" && constructorData.toLowerCase() !== bridgeConstructorData(deployment)) {
+      throw new Error("Bridge candidate constructor data does not match the declared endpoint")
+    }
     const creation = artifacts.loadCreationCode(candidate.contractName, constructorData)
     if (creation.codeHash !== candidate.creationCodeHash) {
       throw new Error(`Creation code changed for ${candidate.contractName}`)
@@ -771,7 +814,7 @@ export async function deployUpgradeCandidates(
         "scripts/ReconciliationCodeDeployment.s.sol:ReconciliationCodeDeployment",
         "--sig",
         "deployCode(string,address,bytes)",
-        candidate.fullyQualifiedName,
+        creation.forgeArtifactPath ?? candidate.fullyQualifiedName,
         candidate.candidateAddress,
         constructorData,
         "--rpc-url",

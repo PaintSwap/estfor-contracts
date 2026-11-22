@@ -1,364 +1,322 @@
 import assert from "node:assert/strict"
-import {after, before, describe, it} from "node:test"
-import {spawn, ChildProcess} from "node:child_process"
+import {spawn} from "node:child_process"
+import {readFileSync} from "node:fs"
 import {createServer} from "node:net"
-import {Interface, JsonRpcProvider, ParamType, toBeHex} from "ethers"
-import {gameDataAdapters} from "./gameDataAdapters"
-import {loadContractInterface, loadArtifactFingerprint} from "./deploymentArtifacts"
-import {CONTRACT_NAMES, loadDeploymentRegistry, ContractName} from "./deploymentRegistry"
-import {diffGameData, gameDataContext, gameDataJSON, projectGameData, GameDataAdapter} from "./gameDataReconciliation"
-import {allBattleSkills} from "./data/territories"
-import {allItems} from "./data/items"
-import {waitForAnvilTransaction} from "./deploymentSimulation"
-import {toRpcTransaction} from "./reconciliation"
-import {buildSafeBatches} from "./safeReconciliation"
+import {resolve} from "node:path"
+import {it} from "node:test"
+import {setTimeout as delay} from "node:timers/promises"
+import {Contract, ContractFactory, JsonRpcProvider, ZeroAddress, type InterfaceAbi} from "ethers"
+import {allBlackMarketItems, blackMarketCollection} from "./data/blackMarketItems"
+import {cosmeticInfos, cosmeticTokenIds} from "./data/cosmetics"
+import {loadDeploymentRegistry} from "./deploymentRegistry"
+import {gameDataContext, type GameDataContext} from "./gameDataAdapter"
+import {
+  adaptersFor,
+  buildGameDataPlan,
+  DEFAULT_GAME_DATA_LIMITS,
+  diffGameData,
+  verifyGameData,
+} from "./gameDataReconciliation"
+import {toRpcTransaction, type ReconciliationOperation} from "./reconciliation"
 
-describe("game-data plan safety", () => {
-  const abi = new Interface(["function put(uint256 id,uint256 value)", "function drop(uint256 id)"])
-  const ctx = gameDataContext({call: async () => "0x"}, "0x0000000000000000000000000000000000000001", 123, abi)
-  const adapter: GameDataAdapter = {
-    domain: "test",
-    contract: "shop",
-    desired: () => [
-      {key: "2", value: {amount: "7"}},
-      {key: "4", value: {amount: "11"}},
-    ],
-    read: async () => ({records: [], completeness: "complete"}),
-    write: (action, id) => [
-      {fn: action === "remove" ? "drop" : "put", args: action === "remove" ? [id] : [id, id === "2" ? 7 : 11]},
-    ],
-  }
-  it("distinguishes add/update/remove, keeps upgrade dependencies and preserves large integer keys", () => {
-    const stale = (2n ** 255n + 13n).toString()
-    const plan = diffGameData(
-      adapter,
-      ctx,
-      "target",
-      "caller",
-      {
-        completeness: "complete",
-        records: [
-          {key: "2", value: {amount: "8"}},
-          {key: stale, value: {amount: "5"}},
-        ],
-      },
-      ["upgrade:shop"]
-    )
-    assert.deepEqual(plan.changes, {add: ["4"], update: ["2"], remove: [stale], noOp: []})
-    assert.equal(abi.decodeFunctionData("drop", plan.operations.find((op) => op.destructive)!.data)[0], BigInt(stale))
-    assert.ok(plan.operations.every((op) => op.dependencies.includes("upgrade:shop")))
-    assert.equal(plan.blockedReasons.length, 0)
-  })
-  it("blocks stale-key removal while discovery is incomplete; never invents attestation calls", () => {
-    const plan = diffGameData(adapter, ctx, "target", "caller", {
-      completeness: "incomplete",
-      records: [{key: "9", value: {amount: "2"}}],
-    })
-    assert.equal(plan.policy, "additive")
-    assert.match(plan.blockedReasons.join(";"), /removal requires complete discovery/)
-    assert.equal(plan.operations.filter((op) => op.destructive).length, 0)
-    assert.equal(plan.operations.length, 2)
-  })
-  it("discloses legacy attestations and reaches an empty second plan", () => {
-    const plan = diffGameData(adapter, ctx, "target", "caller", {
-      completeness: "legacy-attested",
-      records: adapter.desired(ctx),
-    })
-    assert.equal(plan.operations.length, 0)
-    assert.equal(plan.blockedReasons.length, 0)
-    assert.match(plan.notes!.join(";"), /not an on-chain proof/)
-  })
-  it("does not turn independent records into one unsplittable Safe batch", () => {
-    const caller = "0x1111111111111111111111111111111111111111"
-    const plan = diffGameData(adapter, ctx, caller, caller, {completeness: "complete", records: []})
-    plan.operations.forEach((op) => {
-      op.estimatedGas = "100000"
-    })
-    assert.equal(buildSafeBatches(plan.operations, caller, {maxOperations: 1, maxGas: 200000n}).length, 2)
-  })
-  it("normalizes named, signed, fixed-array and packed fields without comparing unpersisted input fields", () => {
-    const type = ParamType.from("tuple(int16 attack,bytes1 packed,uint16[2] rewards)")
-    assert.deepEqual(projectGameData(type, {attack: -17, packed: "0xc0", rewards: [9, 21], name: "not persisted"}), {
-      attack: "-17",
-      packed: "0xc0",
-      rewards: ["9", "21"],
-    })
-  })
-  it("uses registry addresses and the explicit beta subsidy multiplier", () => {
-    for (const profile of ["beta", "live"] as const) {
-      const deployment = loadDeploymentRegistry(`sonic-${profile}`)
-      deployment.contracts.playerNFT.address = "0x0000000000000000000000000000000000009876"
-      const adapters = gameDataAdapters(deployment)
-      const selectors = adapters.find((adapter) => adapter.domain === "session-subsidy-selectors")!.desired(ctx)
-      const mint = loadContractInterface("playerNFT").getFunction("mint")!.selector
-      assert.deepEqual(
-        selectors.find((record) => record.key === `${deployment.contracts.playerNFT.address}:${mint}`)?.value,
-        {group: "1"}
-      )
-      const limits = adapters.find((adapter) => adapter.domain === "session-subsidy-limits")!.desired(ctx)
-      assert.equal(limits.find((record) => record.key === "15")!.value.limit, profile === "beta" ? "500" : "50")
-    }
-  })
-  it("blocks reactivation when a removed OrderBook key retains a different tick", async () => {
-    const adapter = gameDataAdapters(loadDeploymentRegistry("sonic-beta")).find(
-      (a) => a.domain === "orderbook-token-constraints:bazaar"
-    )!
-    const abi = loadContractInterface("bazaar")
-    const ctx = gameDataContext({call: async () => "0x"}, "target", 1, abi)
-    const selected = adapter.desired(ctx)[0]
-    const retainedTick = BigInt(selected.value.tick) + 1n
-    ctx.call = async (fn, args = []) => {
-      if (fn === "getTokenIdDiscoveryState") return [0n, true]
-      if (fn === "getImmutableTick") return String(args[0]) === selected.key ? retainedTick : 0n
-      if (fn === "getTokenIdInfo") return {tick: 0n, minQuantity: 0n}
-      throw new Error(`Unexpected call ${fn}`)
-    }
-    const snapshot = await adapter.read(ctx)
-    const plan = diffGameData({...adapter, desired: () => [selected]}, ctx, "target", "caller", snapshot)
-    assert.equal(plan.operations.length, 0)
-    assert.match(plan.blockedReasons.join(";"), /tick is immutable/)
-  })
-  it("pins every page and reads both sides of the 1024-key boundary", async () => {
-    const pageABI = new Interface(["function ids(uint256 start,uint256 end) view returns (uint256[])"])
-    const ranges: bigint[][] = []
-    const pinned = gameDataContext(
-      {
-        call: async (tx) => {
-          assert.equal(tx.blockTag, 987)
-          const [start, end] = pageABI.decodeFunctionData("ids", tx.data!.toString())
-          ranges.push([start, end])
-          return pageABI.encodeFunctionResult("ids", [[end - 1n]])
-        },
-      },
-      "0x0000000000000000000000000000000000000001",
-      987,
-      pageABI
-    )
-    assert.deepEqual(await pinned.scan("ids", 1025), ["1023", "1024"])
-    assert.deepEqual(ranges, [
-      [0n, 1024n],
-      [1024n, 1025n],
-    ])
-  })
+const deployment = loadDeploymentRegistry("sonic-live")
+
+function adapterFor(domain: string) {
+  const adapter = adaptersFor(deployment).find((candidate) => candidate.domain === domain)
+  assert.ok(adapter, `Missing adapter for ${domain}`)
+  return adapter
+}
+
+it("diffs additions, updates, and removals in key order and omits unchanged records", () => {
+  assert.deepEqual(
+    diffGameData({
+      current: {stale: '"old"', same: "false", edited: "1"},
+      desired: {same: "false", edited: "2", added: "0"},
+    }),
+    [
+      {key: "added", action: "add", before: null, after: "0"},
+      {key: "edited", action: "update", before: "1", after: "2"},
+      {key: "stale", action: "remove", before: '"old"', after: null},
+    ]
+  )
 })
 
-describe("game-data adapters against compiled contracts", () => {
-  let child: ChildProcess
-  let provider: JsonRpcProvider
-  const deployment = loadDeploymentRegistry("sonic-beta")
-  let owner: string
-  const mock = "0x0000000000000000000000000000000000009999"
-  const initialized = new Set<ContractName>()
-  const interfaces = new Map<ContractName, Interface>()
-  const knownAddresses = new Map<string, string>()
-
-  async function send(name: ContractName, fn: string, args: unknown[]) {
-    const abi = interfaces.get(name) ?? loadContractInterface(name)
-    const transaction = {
-      from: owner,
-      to: deployment.contracts[name].address,
-      data: abi.encodeFunctionData(fn, args),
-      gas: "0x1c9c380",
-    }
-    await provider.send("eth_call", [transaction, "latest"])
-    const hash = await provider.send("eth_sendTransaction", [transaction])
-    const receipt = await waitForAnvilTransaction(provider, hash)
-    assert.equal(receipt.status, 1, `${name}.${fn} reverted`)
-  }
-
-  function initial(type: ParamType): unknown {
-    if (type.name === "owner") return owner
-    if (type.name === "comparableSkills") return allBattleSkills
-    if (type.name === "maxOrdersPerPrice") return 100
-    if (type.name === "devFee") return 1
-    if (type.name === "maxActionAmount") return 64
-    if (type.name === "maxClanCombatants" || type.name === "maxLockedVaults") return 20
-    if (type.name.startsWith("start")) return 1
-    if (type.isArray())
-      return type.arrayLength < 0 ? [] : Array.from({length: type.arrayLength}, () => initial(type.arrayChildren))
-    if (type.isTuple()) return Object.fromEntries(type.components.map((field) => [field.name, initial(field)]))
-    if (type.type === "address") return knownAddresses.get(type.name) ?? mock
-    if (type.type === "bool") return true
-    if (type.type === "string") return ""
-    if (type.type.startsWith("bytes")) return "0x"
-    return 0
-  }
-
-  async function initialize(name: ContractName) {
-    if (initialized.has(name)) return
-    initialized.add(name)
-    const abi = loadContractInterface(name)
-    interfaces.set(name, abi)
-    const init = abi.getFunction("initialize")
-    if (init) await send(name, "initialize", init.inputs.map(initial))
-  }
-
-  before(
-    async () => {
-      const port = await new Promise<number>((resolve, reject) => {
-        const server = createServer()
-        server.listen(0, "127.0.0.1", () => {
-          const address = server.address()
-          if (!address || typeof address === "string") return reject(new Error("No test port"))
-          server.close(() => resolve(address.port))
-        })
-      })
-      child = spawn(
-        "anvil",
-        ["--port", String(port), "--disable-code-size-limit", "--gas-limit", "100000000", "--silent"],
-        {stdio: "ignore"}
-      )
-      provider = new JsonRpcProvider(`http://127.0.0.1:${port}`, undefined, {cacheTimeout: -1, batchStallTime: 0})
-      for (let i = 0; ; i++) {
-        try {
-          owner = (await provider.send("eth_accounts", []))[0]
-          break
-        } catch (error) {
-          if (i === 99) throw error
-          await new Promise((resolve) => setTimeout(resolve, 50))
-        }
-      }
-      deployment.authority.address = owner
-      await provider.send("anvil_setCode", [mock, "0x6001600052600060205260406000f3"])
-      // Real compiled runtime with disposable zero storage. Upgrade paths are covered by Forge tests.
-      for (const [i, name] of CONTRACT_NAMES.entries()) {
-        const artifact = loadArtifactFingerprint(name)
-        const address = toBeHex(0x2000 + i, 20)
-        deployment.contracts[name].address = address
-        knownAddresses.set(name, address)
-        await provider.send("anvil_setCode", [address, artifact.runtime])
-      }
-      for (const [i, name] of [
-        "estforLibrary",
-        "itemNFTLibrary",
-        "petNFTLibrary",
-        "playersLibrary",
-        "promotionsLibrary",
-        "clanBattleLibrary",
-        "lockedBankVaultsLibrary",
-      ].entries()) {
-        await provider.send("anvil_setCode", [
-          toBeHex(0x1001 + i, 20),
-          loadArtifactFingerprint(name as ContractName).runtime,
-        ])
-      }
-      knownAddresses.set("implMisc", deployment.contracts.playersImplMisc.address)
-      knownAddresses.set("implMisc1", deployment.contracts.playersImplMisc1.address)
-      // Owner configuration only needs existence/equip-position checks from these dependencies.
-      knownAddresses.set("nft", mock)
-      knownAddresses.set("playerNFT", mock)
+it("reports deferred scopes without making planning or verification RPC calls", async () => {
+  let calls = 0
+  const provider = {
+    async call() {
+      calls++
+      throw new Error("Unexpected deferred RPC call")
     },
-    {timeout: 120000}
+  } as unknown as JsonRpcProvider
+  const ctx = gameDataContext(provider, deployment, 123)
+  const plan = await buildGameDataPlan(ctx, true, DEFAULT_GAME_DATA_LIMITS)
+
+  assert.ok(plan.domains.length > 0)
+  assert.deepEqual(
+    plan.domains,
+    adaptersFor(deployment).map(({domain, scope}) => ({
+      domain,
+      scope,
+      status: "deferred",
+      currentHash: null,
+      desiredHash: null,
+      changes: [],
+    }))
+  )
+  assert.deepEqual(plan.operations, [])
+  assert.deepEqual(plan.blockedReasons, [])
+  assert.equal(await verifyGameData(ctx, plan), 0)
+  assert.equal(calls, 0)
+})
+
+it("ignores out-of-scope black-market state and blocks an unsupported currency change", async () => {
+  const adapter = adapterFor("black-market-collections")
+  const {eventId, acceptedItemId} = blackMarketCollection
+  const unlistedId = 65535
+  assert.ok(allBlackMarketItems.every(({tokenId}) => tokenId !== unlistedId))
+  const reads: unknown[] = []
+  function context(currency: number, items = allBlackMarketItems): GameDataContext {
+    return {
+      deployment,
+      async read(contract, method, args) {
+        reads.push([contract, method, args])
+        return [BigInt(currency), items]
+      },
+      async scan() {
+        assert.fail("This domain should not scan for unmanaged records")
+      },
+      map: (rows, fn) => Promise.all(rows.map(fn)),
+    }
+  }
+
+  const aligned = await buildGameDataPlan(context(acceptedItemId), false, DEFAULT_GAME_DATA_LIMITS, undefined, [
+    adapter,
+  ])
+  const unmanaged = [
+    ...allBlackMarketItems.map((item) => ({...item, currentStock: item.currentStock + 1, isActive: !item.isActive})),
+    {...allBlackMarketItems[0], tokenId: unlistedId},
+  ]
+  const withUnmanaged = await buildGameDataPlan(
+    context(acceptedItemId, unmanaged),
+    false,
+    DEFAULT_GAME_DATA_LIMITS,
+    undefined,
+    [adapter]
+  )
+  assert.deepEqual(withUnmanaged, aligned)
+  assert.deepEqual(aligned.operations, [])
+  assert.deepEqual(aligned.blockedReasons, [])
+  assert.equal(aligned.domains[0].status, "available")
+  assert.match(
+    aligned.domains[0].scope,
+    /repo-listed items.*excludes other items, collections, current stock, and activation/
+  )
+  assert.equal(aligned.domains[0].currentHash, aligned.domains[0].desiredHash)
+
+  const otherCurrency = acceptedItemId === 1 ? 2 : 1
+  const limits = {...DEFAULT_GAME_DATA_LIMITS, maxChanges: 0}
+  const blocked = await buildGameDataPlan(context(otherCurrency, unmanaged), false, limits, undefined, [adapter])
+  assert.deepEqual(blocked.domains[0].changes, [
+    {key: "acceptedItemId", action: "update", before: String(otherCurrency), after: String(acceptedItemId)},
+  ])
+  assert.deepEqual(blocked.operations, [])
+  assert.deepEqual(blocked.blockedReasons, [
+    "black-market-collections/acceptedItemId: Changing an existing black-market currency affects pending purchases; review and apply separately",
+    "1 game-data changes exceed limit 0",
+  ])
+  assert.deepEqual(
+    reads,
+    Array.from({length: 3}, () => ["blackMarketTrader", "getShopCollection", [eventId]])
+  )
+})
+
+async function freePort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer()
+    server.once("error", reject)
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address()
+      assert.ok(address && typeof address !== "string")
+      server.close((error) => (error ? reject(error) : resolvePort(address.port)))
+    })
+  })
+}
+
+function artifact(name: string): {abi: InterfaceAbi; bytecode: {object: string}} {
+  return JSON.parse(readFileSync(resolve(__dirname, "../out", `${name}.sol`, `${name}.json`), "utf8"))
+}
+
+it("reviews, applies, and verifies cosmetic changes against pinned Anvil state", {timeout: 30_000}, async (t) => {
+  const port = await freePort()
+  const chainId = 31337
+  const child = spawn(
+    "anvil",
+    ["--host", "127.0.0.1", "--port", String(port), "--chain-id", String(chainId), "--silent"],
+    {
+      stdio: "ignore",
+    }
+  )
+  let spawnError: Error | undefined
+  child.on("error", (error) => {
+    spawnError = error
+  })
+  const provider = new JsonRpcProvider(`http://127.0.0.1:${port}`, chainId, {staticNetwork: true, cacheTimeout: -1})
+  t.after(() => {
+    provider.destroy()
+    child.kill("SIGTERM")
+  })
+  for (let attempt = 0; ; attempt++) {
+    if (spawnError) throw spawnError
+    if (child.exitCode !== null) throw new Error(`Anvil exited during startup (${child.exitCode})`)
+    try {
+      await provider.getBlockNumber()
+      break
+    } catch (error) {
+      if (attempt === 99) throw new Error(`Anvil did not start: ${String(error)}`)
+      await delay(50)
+    }
+  }
+
+  const signer = await provider.getSigner(0)
+  const {abi, bytecode} = artifact("Cosmetics")
+  const factory = new ContractFactory(abi, bytecode.object, signer)
+  const implementation = await factory.deploy()
+  await implementation.waitForDeployment()
+  const {abi: proxyAbi, bytecode: proxyBytecode} = artifact("ERC1967Proxy")
+  // The owner-only configuration methods do not call ItemNFT or PlayerNFT.
+  const proxy = await new ContractFactory(proxyAbi, proxyBytecode.object, signer).deploy(
+    await implementation.getAddress(),
+    factory.interface.encodeFunctionData("initialize", [signer.address, ZeroAddress, ZeroAddress])
+  )
+  await proxy.waitForDeployment()
+  const target = await proxy.getAddress()
+  const cosmetics = new Contract(target, abi, signer)
+  const local = {
+    ...deployment,
+    chainId,
+    deploymentBlock: await provider.getBlockNumber(),
+    authority: {...deployment.authority, address: signer.address},
+    contracts: {...deployment.contracts, cosmetics: {...deployment.contracts.cosmetics, address: target}},
+  }
+  const adapter = adapterFor("cosmetics")
+  const limits = {allowRemovals: true, maxRemovals: 1, maxChanges: 3}
+  const contextAt = (block: number) => gameDataContext(provider, local, block)
+  const [edited, missing, untouched] = cosmeticInfos
+  const stale = {...missing, itemTokenId: 65535}
+  assert.ok(!cosmeticTokenIds.includes(stale.itemTokenId))
+  const seeded = [...cosmeticInfos.slice(2), {...edited, avatarId: edited.avatarId + 1}, stale]
+  const setCosmetics = async (rows: typeof cosmeticInfos) => {
+    const tx = await cosmetics.setCosmetics(
+      rows.map(({itemTokenId}) => itemTokenId),
+      rows
+    )
+    const receipt = await tx.wait()
+    assert.equal(receipt.status, 1)
+    return contextAt(receipt.blockNumber)
+  }
+  const apply = async (operation: ReconciliationOperation) => {
+    const tx = await signer.sendTransaction(toRpcTransaction(operation))
+    const receipt = await tx.wait()
+    assert.equal(receipt?.status, 1)
+    return contextAt(receipt.blockNumber)
+  }
+
+  const pinned = await setCosmetics(seeded)
+  const planAt = (ctx: GameDataContext, selectedLimits = limits) =>
+    buildGameDataPlan(ctx, false, selectedLimits, undefined, [adapter])
+  const plan = await planAt(pinned)
+  assert.deepEqual(plan.blockedReasons, [])
+  assert.equal(plan.domains.length, 1)
+  const [report] = plan.domains
+  assert.equal(report.status, "available")
+  assert.equal(report.domain, "cosmetics")
+  assert.match(report.scope, /excludes equipped player cosmetics/)
+  assert.notEqual(report.currentHash, report.desiredHash)
+  assert.deepEqual(Object.fromEntries(report.changes.map(({key, action}) => [key, action])), {
+    [missing.itemTokenId]: "add",
+    [edited.itemTokenId]: "update",
+    [stale.itemTokenId]: "remove",
+  })
+  const expectedCall = {
+    [missing.itemTokenId]: factory.interface.encodeFunctionData("setCosmetics", [[missing.itemTokenId], [missing]]),
+    [edited.itemTokenId]: factory.interface.encodeFunctionData("setCosmetics", [[edited.itemTokenId], [edited]]),
+    [stale.itemTokenId]: factory.interface.encodeFunctionData("removeCosmeticItems", [[stale.itemTokenId]]),
+  }
+  assert.deepEqual(
+    plan.operations.map(({domain, resource, action, caller, target, value, data, destructive, postcondition}) => ({
+      domain,
+      resource,
+      action,
+      caller,
+      target,
+      value,
+      data,
+      destructive,
+      postcondition,
+    })),
+    report.changes.map(({key, action, after}) => ({
+      domain: "cosmetics",
+      resource: key,
+      action,
+      caller: signer.address,
+      target,
+      value: "0",
+      data: expectedCall[Number(key)],
+      destructive: action === "remove",
+      postcondition: {key, expected: after},
+    }))
+  )
+  assert.deepEqual((await planAt(pinned, {allowRemovals: false, maxRemovals: 0, maxChanges: 2})).blockedReasons, [
+    "1 game-data removals require --allow-removals",
+    "3 game-data changes exceed limit 2",
+    "1 game-data removals exceed limit 0",
+  ])
+  await assert.rejects(verifyGameData(pinned, plan), /Game-data postcondition failed: cosmetics\//)
+
+  const newer = await setCosmetics([{...edited, avatarId: edited.avatarId + 2}])
+  const reviewed = await planAt(newer)
+  assert.deepEqual(reviewed.blockedReasons, [])
+  assert.equal(reviewed.domains[0].desiredHash, report.desiredHash)
+  assert.notEqual(reviewed.domains[0].currentHash, report.currentHash)
+  assert.deepEqual(await planAt(pinned), plan)
+  assert.deepEqual(
+    reviewed.operations.map(({data}) => data),
+    plan.operations.map(({data}) => data)
+  )
+  assert.deepEqual(
+    reviewed.operations.filter(({id}, index) => id !== plan.operations[index].id).map(({resource}) => resource),
+    [String(edited.itemTokenId)]
   )
 
-  after(() => {
-    provider?.destroy()
-    child?.kill("SIGTERM")
-  })
+  const [first, ...remaining] = reviewed.operations
+  let afterWrites = await apply(first)
+  assert.equal(await verifyGameData(afterWrites, {...reviewed, operations: [first]}), 1)
+  await assert.rejects(verifyGameData(afterWrites, reviewed), /Game-data postcondition failed: cosmetics\//)
+  for (const operation of remaining) afterWrites = await apply(operation)
+  assert.equal(await verifyGameData(afterWrites, reviewed), 3)
+  const converged = await planAt(afterWrites)
+  assert.deepEqual(converged.operations, [])
+  assert.deepEqual(converged.blockedReasons, [])
+  assert.deepEqual(converged.domains[0].changes, [])
+  assert.equal(converged.domains[0].currentHash, reviewed.domains[0].desiredHash)
 
-  it("projects real writes and verifies an empty second plan for each seeded domain", {timeout: 180000}, async () => {
-    for (const adapter of gameDataAdapters(deployment)) {
-      await initialize(adapter.contract)
-      if (adapter.contract === "instantVRFActions") {
-        await initialize("genericInstantVRFActionStrategy")
-        await initialize("eggInstantVRFActionStrategy")
-        await send("instantVRFActions", "addStrategies", [
-          [1, 2, 3],
-          [
-            deployment.contracts.genericInstantVRFActionStrategy.address,
-            deployment.contracts.genericInstantVRFActionStrategy.address,
-            deployment.contracts.eggInstantVRFActionStrategy.address,
-          ],
-        ])
-      }
-      let ctx = gameDataContext(
-        provider,
-        deployment.contracts[adapter.contract].address,
-        Number(await provider.send("eth_blockNumber", [])),
-        loadContractInterface(adapter.contract)
-      )
-      const desired = adapter.desired(ctx)
-      // Exercise different IDs and tuple shapes with real writes. Full key-range coverage is a separate read test.
-      const selected =
-        desired.length < 4
-          ? desired
-          : [desired[0], desired[Math.floor(desired.length / 2)], desired[desired.length - 1]]
-      const narrowed: GameDataAdapter = {...adapter, desired: () => selected}
-      if (adapter.contract === "itemNFT") {
-        for (let i = 0; i < allItems.length; i += 50) await send("itemNFT", "addItems", [allItems.slice(i, i + 50)])
-      } else {
-        for (const record of selected)
-          for (const operation of adapter.write("add", record.key))
-            await send(adapter.contract, operation.fn, operation.args)
-      }
-      ctx = gameDataContext(
-        provider,
-        deployment.contracts[adapter.contract].address,
-        Number(await provider.send("eth_blockNumber", [])),
-        loadContractInterface(adapter.contract)
-      )
-      const actualScan = ctx.scan
-      ctx.scan = async (fn, _end, prefix = []) => {
-        const numericKeys = selected.map(({key}) => Number(key.split(":").slice(-1)[0])).filter(Number.isFinite)
-        const starts = [...new Set(numericKeys.map((key) => Math.floor(key / 1024) * 1024))]
-        if (!starts.length) return actualScan(fn, 65536, prefix)
-        const ids: string[] = []
-        for (const start of starts) ids.push(...(await ctx.call(fn, [...prefix, start, start + 1024])).map(String))
-        return ids
-      }
-      const snapshot = await narrowed.read(ctx)
-      snapshot.records = snapshot.records.filter((record) => selected.some((wanted) => wanted.key === record.key))
-      const plan = diffGameData(narrowed, ctx, deployment.contracts[adapter.contract].address, owner, snapshot)
-      assert.equal(plan.blockedReasons.length, 0, `${adapter.domain}: ${plan.blockedReasons.join("; ")}`)
-      assert.deepEqual(plan.changes.add, [], `${adapter.domain}: missing stored records`)
-      assert.deepEqual(
-        plan.changes.update,
-        [],
-        `${adapter.domain}: ${gameDataJSON({desired: plan.desired, actual: snapshot.records})}`
-      )
-      assert.equal(plan.operations.length, 0, adapter.domain)
+  // Both the point read and the paged scan must still see the original block after the writes.
+  assert.equal(
+    (await pinned.read("cosmetics", "getCosmetic", [edited.itemTokenId])).avatarId,
+    BigInt(edited.avatarId + 1)
+  )
+  assert.equal(
+    (await afterWrites.read("cosmetics", "getCosmetic", [edited.itemTokenId])).avatarId,
+    BigInt(edited.avatarId)
+  )
+  assert.ok((await pinned.scan("cosmetics", "getCosmeticItemTokenIds")).includes(stale.itemTokenId))
+  assert.ok(!(await afterWrites.scan("cosmetics", "getCosmeticItemTokenIds")).includes(stale.itemTokenId))
 
-      if (
-        [
-          "xp-threshold-rewards",
-          "avatars",
-          "daily-rewards",
-          "clan-tiers",
-          "orderbook-token-constraints:bazaar",
-        ].includes(adapter.domain)
-      ) {
-        for (const operation of adapter.write("remove", selected[0].key, selected[0]))
-          await send(adapter.contract, operation.fn, operation.args)
-        // Keep the same reader behavior, but move its pinned block after the deletion/deactivation.
-        const fresh = gameDataContext(
-          provider,
-          deployment.contracts[adapter.contract].address,
-          Number(await provider.send("eth_blockNumber", [])),
-          ctx.abi
-        )
-        const drift = await narrowed.read(fresh)
-        const repair = diffGameData(narrowed, fresh, deployment.contracts[adapter.contract].address, owner, drift)
-        assert.equal(repair.blockedReasons.length, 0, adapter.domain)
-        assert.ok(repair.operations.length > 0, `${adapter.domain}: no repair generated`)
-        for (const operation of repair.operations) {
-          const hash = await provider.send("eth_sendTransaction", [{...toRpcTransaction(operation), gas: "0x1c9c380"}])
-          assert.equal((await waitForAnvilTransaction(provider, hash)).status, 1, operation.id)
-        }
-        const repaired = await narrowed.read(
-          gameDataContext(
-            provider,
-            deployment.contracts[adapter.contract].address,
-            Number(await provider.send("eth_blockNumber", [])),
-            ctx.abi
-          )
-        )
-        assert.equal(
-          diffGameData(narrowed, fresh, deployment.contracts[adapter.contract].address, owner, repaired).operations
-            .length,
-          0,
-          adapter.domain
-        )
-      }
-    }
-  })
+  const collateral = await setCosmetics([{...untouched, cosmeticPosition: edited.cosmeticPosition}])
+  await assert.rejects(
+    verifyGameData(collateral, reviewed),
+    /Unexpected change to cosmetics outside the reviewed records/
+  )
+  assert.equal(await verifyGameData(afterWrites, reviewed), 3)
 })

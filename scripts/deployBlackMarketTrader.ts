@@ -43,7 +43,7 @@ import {EstforConstants} from "@paintswap/estfor-definitions"
 import {Skill} from "@paintswap/estfor-definitions/types"
 import {parseEther} from "ethers"
 import {allItems} from "./data/items"
-import {allBlackMarketItems} from "./data/blackMarketItems"
+import {allBlackMarketItems, blackMarketCollection} from "./data/blackMarketItems"
 import {allOrderBookTokenIdInfos} from "./data/orderbookTokenIdInfos"
 import {allBasePets} from "./data/pets"
 import {allInstantVRFActions} from "./data/instantVRFActions"
@@ -226,13 +226,19 @@ async function main() {
     transactionSet.push({
       to: await blackMarketTrader.getAddress(),
       value: "0",
-      data: blackMarketTraderIface.encodeFunctionData("addShopItems", [allBlackMarketItems, 1n]),
+      data: blackMarketTraderIface.encodeFunctionData("addShopItems", [
+        allBlackMarketItems,
+        blackMarketCollection.eventId,
+      ]),
       operation: OperationType.Call,
     })
     transactionSet.push({
       to: await blackMarketTrader.getAddress(),
       value: "0",
-      data: blackMarketTraderIface.encodeFunctionData("setAcceptedItemId", [1n, EstforConstants.RIFT_COIN]),
+      data: blackMarketTraderIface.encodeFunctionData("setAcceptedItemId", [
+        blackMarketCollection.eventId,
+        blackMarketCollection.acceptedItemId,
+      ]),
       operation: OperationType.Call,
     })
     transactionSet.push({

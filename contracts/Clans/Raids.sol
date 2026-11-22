@@ -28,7 +28,7 @@ import "../globals/all.sol";
 // Colonel can decide to fight in raids
 // Spawning needs calling manually (every 8 hours or w.e it is set to)
 // 1-3 Random spawn with different stats, you can pick one to kill. Loot is given based on total rolls of the monster?
-/// @custom:oz-upgrades-from RaidsV2
+/// @custom:oz-upgrades-from RaidsV3
 contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgradeable, IRaids {
   using SkillLibrary for uint8;
   using SkillLibrary for Skill;
@@ -36,6 +36,12 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
   error InvalidStateReadRange();
+  error InvalidBaseRaidId(uint256 id);
+  error InvalidBaseRaidCount();
+  error RetainedBaseRaidMismatch(uint256 id);
+
+  event ConfigureBaseRaids(uint16 maxBaseRaidId);
+  event RetireBaseRaids(uint16 previousMaxBaseRaidId, uint16 maxBaseRaidId);
 
   struct ClanInfo {
     IBank bank;
@@ -90,6 +96,8 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   bool private _baseRaidDiscoveryComplete;
   uint256[] private _trackedBaseRaidIds;
   mapping(uint256 baseRaidId => bool tracked) private _baseRaidTracked;
+  // Previously dense IDs above _maxBaseRaidId stay retired until configured again.
+  uint16 private _retiredBaseRaidHighWatermark;
 
   event SetBaseRaidActive(uint256 indexed baseRaidId, bool active);
   event SetBaseRaidSpawnIds(uint16[] baseRaidIds);
@@ -114,6 +122,11 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
 
   modifier onlyClans() {
     require(_msgSender() == address(_clans), OnlyClans());
+    _;
+  }
+
+  modifier noPendingSpawn() {
+    require(_raidSpawnRequestId == 0, PreviousRaidNotSpawnedYet());
     _;
   }
 
@@ -159,10 +172,12 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   }
 
   function requestSpawnRaid(uint64 playerId) external payable override isOwnerOfPlayerAndActive(playerId) {
-    require(!_baseRaidSpawnPoolConfigured || _baseRaidSpawnIds.length != 0, InvalidBaseRaidSpawnPool());
-    // Spawn a random monster
-    // Must be after the last raid is finished
     require(_raidSpawnRequestId == 0, PreviousRaidNotSpawnedYet());
+    require(
+      (_baseRaidSpawnPoolConfigured ? _baseRaidSpawnIds.length != 0 : _maxBaseRaidId != 0) &&
+        _combatActionIds.length != 0,
+      InvalidBaseRaidSpawnPool()
+    );
     require(_currentRaidExpireTime <= block.timestamp, RaidInProgress());
     require(!_preventRaids, RaidsPrevented());
 
@@ -610,8 +625,6 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
     _trackBaseRaid(baseId);
   }
 
-  function _checkBaseRaid(BaseRaid calldata baseRaid, uint256 id) private pure {}
-
   function _baseRaidExists(uint256 baseId) private view returns (bool) {
     return _baseRaids[baseId].minHealth != 0;
   }
@@ -656,6 +669,11 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
     }
   }
 
+  /// @notice Returns the dense spawn range cap, not the largest ID in an explicit pool.
+  function getMaxBaseRaidId() external view returns (uint16) {
+    return _maxBaseRaidId;
+  }
+
   function getCombatActionIds() external view returns (uint16[] memory) {
     return _combatActionIds;
   }
@@ -663,7 +681,9 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   /// @notice Retains loot definitions used by already spawned raids and pending fights.
   function setBaseRaidActive(uint256 baseRaidId, bool active) external onlyOwner {
     require(_baseRaidExists(baseRaidId), RaidDoesNotExist());
-    if (!active) {
+    if (active) {
+      require(!_isBaseRaidRetired(baseRaidId), InvalidBaseRaidId(baseRaidId));
+    } else {
       require(_baseRaidSpawnPoolConfigured, InvalidBaseRaidSpawnPool());
       require(!_inBaseRaidSpawnPool[baseRaidId], BaseRaidStillInSpawnPool());
     }
@@ -673,13 +693,16 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   }
 
   function isBaseRaidActive(uint256 baseRaidId) public view returns (bool) {
-    return _baseRaidExists(baseRaidId) && !_inactiveBaseRaids[baseRaidId];
+    return _baseRaidExists(baseRaidId) && !_inactiveBaseRaids[baseRaidId] && !_isBaseRaidRetired(baseRaidId);
+  }
+
+  function _isBaseRaidRetired(uint256 baseRaidId) private view returns (bool) {
+    return baseRaidId > _maxBaseRaidId && baseRaidId <= _retiredBaseRaidHighWatermark;
   }
 
   /// @notice Replaces the gameplay pool. An empty pool disables new spawn requests.
   /// @dev Configure this before deactivation. Pending spawn requests must first finish.
-  function setBaseRaidSpawnIds(uint16[] calldata baseRaidIds) external onlyOwner {
-    require(_raidSpawnRequestId == 0, PreviousRaidNotSpawnedYet());
+  function setBaseRaidSpawnIds(uint16[] calldata baseRaidIds) external onlyOwner noPendingSpawn {
     for (uint256 i; i < _baseRaidSpawnIds.length; ++i) {
       delete _inBaseRaidSpawnPool[_baseRaidSpawnIds[i]];
     }
@@ -741,26 +764,104 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   }
 
   function addBaseRaids(uint256[] calldata baseRaidIds, BaseRaid[] calldata baseRaids) external override onlyOwner {
+    _checkBaseRaidConfigurationAllowed();
     require(baseRaids.length == baseRaidIds.length, LengthMismatch());
+    uint256 newMax = _maxBaseRaidId;
     for (uint256 i; i < baseRaids.length; ++i) {
-      BaseRaid calldata baseRaid = baseRaids[i];
-      uint256 baseRaidId = baseRaidIds[i];
-      require(!_baseRaidExists(baseRaidId), RaidAlreadyExists());
-      _setRaid(baseRaid, baseRaidId);
+      uint256 id = baseRaidIds[i];
+      require(id != 0, InvalidBaseRaidId(id));
+      require(!_baseRaidExists(id), RaidAlreadyExists());
+      _setRaid(baseRaids[i], id);
+      // Sparse keys remain discoverable but cannot introduce holes into the dense spawn range.
+      if (id == newMax + 1 && id <= type(uint16).max && !_isBaseRaidRetired(id)) newMax = id;
     }
-    _maxBaseRaidId = uint16(baseRaidIds.length);
+    if (newMax > _maxBaseRaidId) {
+      _checkBaseRaidPrefix(_maxBaseRaidId);
+      _maxBaseRaidId = uint16(newMax);
+    }
     emit AddBaseRaids(baseRaidIds, baseRaids);
   }
 
-  function editBaseRaids(uint256[] calldata baseRaidIds, BaseRaid[] calldata baseRaids) external override onlyOwner {
+  function editBaseRaids(
+    uint256[] calldata baseRaidIds,
+    BaseRaid[] calldata baseRaids
+  ) external override onlyOwner noPendingSpawn {
     require(baseRaids.length == baseRaidIds.length, LengthMismatch());
-    for (uint256 i = 0; i < baseRaids.length; ++i) {
-      BaseRaid calldata baseRaid = baseRaids[i];
-      uint256 baseRaidId = baseRaidIds[i];
-      require(_baseRaidExists(baseRaidId), RaidDoesNotExist());
-      _setRaid(baseRaid, baseRaidId);
+    for (uint256 i; i < baseRaids.length; ++i) {
+      uint256 id = baseRaidIds[i];
+      require(id != 0 && _baseRaidExists(id) && !_isBaseRaidRetired(id), RaidDoesNotExist());
+      _setRaid(baseRaids[i], id);
     }
     emit EditBaseRaids(baseRaidIds, baseRaids);
+  }
+
+  /// @notice Configures the dense spawn prefix without shrinking it or adding IDs to the explicit pool.
+  function configureBaseRaids(BaseRaid[] calldata baseRaids) external onlyOwner {
+    _checkBaseRaidConfigurationAllowed();
+    uint256 count = baseRaids.length;
+    require(count != 0 && count <= type(uint16).max, InvalidBaseRaidCount());
+    uint256 previousMax = _maxBaseRaidId;
+    for (uint256 i; i < count; ++i) {
+      uint256 id = i + 1;
+      if (_baseRaidExists(id)) {
+        if (keccak256(abi.encode(_baseRaids[id])) == keccak256(abi.encode(baseRaids[i]))) {
+          _trackBaseRaid(id);
+          continue;
+        }
+        // A retained template may still supply loot to an older, pending fight.
+        require(id <= previousMax, RetainedBaseRaidMismatch(id));
+      }
+      _setRaid(baseRaids[i], id);
+    }
+    if (count > previousMax) _maxBaseRaidId = uint16(count);
+    emit ConfigureBaseRaids(_maxBaseRaidId);
+  }
+
+  function _checkBaseRaidConfigurationAllowed() private view {
+    // A legacy request could be queued before the first template existed. Allow seeding it so fulfillment can finish.
+    require(
+      _raidSpawnRequestId == 0 || (!_baseRaidSpawnPoolConfigured && _maxBaseRaidId == 0),
+      PreviousRaidNotSpawnedYet()
+    );
+  }
+
+  /// @notice Stop spawning the dense suffix, including those IDs in the explicit pool. Keep the templates for loot.
+  function retireBaseRaids(uint16 expectedMaxBaseRaidId, uint16 newMaxBaseRaidId) external onlyOwner noPendingSpawn {
+    require(
+      expectedMaxBaseRaidId == _maxBaseRaidId && newMaxBaseRaidId != 0 && newMaxBaseRaidId < expectedMaxBaseRaidId,
+      InvalidBaseRaidCount()
+    );
+    _checkBaseRaidPrefix(newMaxBaseRaidId);
+    if (expectedMaxBaseRaidId > _retiredBaseRaidHighWatermark) {
+      _retiredBaseRaidHighWatermark = expectedMaxBaseRaidId;
+    }
+    _maxBaseRaidId = newMaxBaseRaidId;
+    _pruneRetiredBaseRaidSpawnIds();
+    emit RetireBaseRaids(expectedMaxBaseRaidId, newMaxBaseRaidId);
+  }
+
+  function _pruneRetiredBaseRaidSpawnIds() private {
+    uint256 length = _baseRaidSpawnIds.length;
+    uint256 kept;
+    for (uint256 i; i < length; ++i) {
+      uint16 id = _baseRaidSpawnIds[i];
+      if (_isBaseRaidRetired(id)) {
+        delete _inBaseRaidSpawnPool[id];
+      } else {
+        if (kept != i) _baseRaidSpawnIds[kept] = id;
+        ++kept;
+      }
+    }
+    if (kept != length) {
+      while (_baseRaidSpawnIds.length > kept) _baseRaidSpawnIds.pop();
+      emit SetBaseRaidSpawnIds(_baseRaidSpawnIds);
+    }
+  }
+
+  function _checkBaseRaidPrefix(uint256 count) private view {
+    for (uint256 id = 1; id <= count; ++id) {
+      require(_baseRaidExists(id), InvalidBaseRaidId(id));
+    }
   }
 
   function setSpawnRaidCooldown(uint24 spawnRaidCooldown) public override onlyOwner {
@@ -779,6 +880,8 @@ contract Raids is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgra
   }
 
   function setCombatActions(uint16[] calldata combatActionIds) public override onlyOwner {
+    // Allow recovery if a legacy request was queued without combat actions.
+    require(_raidSpawnRequestId == 0 || _combatActionIds.length == 0, PreviousRaidNotSpawnedYet());
     _combatActionIds = combatActionIds;
     emit SetCombatActions(combatActionIds);
   }

@@ -12,7 +12,7 @@ import {IItemNFTGameData} from "../contracts/interfaces/IGameData.sol";
 import {IOwnable} from "../contracts/interfaces/IOwnable.sol";
 import {ItemNFT} from "../contracts/ItemNFT.sol";
 import {MockBankFactory} from "../contracts/test/MockBankFactory.sol";
-import {BulkTransferInfo, EquipPosition, ItemInput} from "../contracts/globals/all.sol";
+import {BoostType, BulkTransferInfo, EquipPosition, Item, ItemInput} from "../contracts/globals/all.sol";
 
 contract ItemNFTTest is EstforTest {
   uint16 private constant BRONZE_ARMOR = 513;
@@ -106,6 +106,73 @@ contract ItemNFTTest is EstforTest {
     items[0].minXP = 200;
     itemNFT.editItems(items);
     assertEq(itemNFT.getItem(BRONZE_AXE).minXP, 200);
+  }
+
+  function testReplaceItemsMatchesFreshAddAndPreservesMintState() public {
+    ItemInput[] memory items = new ItemInput[](1);
+    items[0] = _item(BRONZE_AXE, EquipPosition.RIGHT_HAND);
+    items[0].healthRestored = 25;
+    items[0].boostType = BoostType.ANY_XP;
+    items[0].boostValue = 10;
+    items[0].boostDuration = 60;
+    items[0].combatStats.meleeAttack = 4;
+    items[0].metadataURI = "old.json";
+    itemNFT.addItems(items);
+    vm.warp(100);
+    itemNFT.mint(ALICE, BRONZE_AXE, 3);
+    vm.warp(200);
+
+    items[0] = _item(BRONZE_AXE, EquipPosition.BOTH_HANDS);
+    items[0].isAvailable = true;
+    items[0].metadataURI = "new.json";
+    vm.expectEmit(address(itemNFT));
+    emit ItemNFT.EditItems(items);
+    itemNFT.replaceItems(items);
+
+    items[0].tokenId = IRON_AXE;
+    itemNFT.addItems(items);
+    assertEq(keccak256(abi.encode(itemNFT.getItem(BRONZE_AXE))), keccak256(abi.encode(itemNFT.getItem(IRON_AXE))));
+    assertEq(itemNFT.getTokenURI(BRONZE_AXE), itemNFT.getTokenURI(IRON_AXE));
+    assertEq(itemNFT.balanceOf(ALICE, BRONZE_AXE), 3);
+    assertEq(itemNFT.totalSupply(BRONZE_AXE), 3);
+    assertEq(itemNFT.totalSupply(), 1);
+    assertEq(itemNFT.getTimestampFirstMint(BRONZE_AXE), 100);
+  }
+
+  function testLegacyEditItemsKeepsHealingAndBoostOnZeroInput() public {
+    ItemInput[] memory items = new ItemInput[](1);
+    items[0] = _item(BRONZE_AXE, EquipPosition.RIGHT_HAND);
+    items[0].healthRestored = 25;
+    items[0].boostType = BoostType.ANY_XP;
+    items[0].boostValue = 10;
+    items[0].boostDuration = 60;
+    itemNFT.addItems(items);
+
+    items[0] = _item(BRONZE_AXE, EquipPosition.RIGHT_HAND);
+    items[0].minXP = 100;
+    itemNFT.editItems(items);
+
+    Item memory item = itemNFT.getItem(BRONZE_AXE);
+    assertEq(item.minXP, 100);
+    assertEq(item.healthRestored, 25);
+    assertEq(uint256(item.boostType), uint256(BoostType.ANY_XP));
+    assertEq(item.boostValue, 10);
+    assertEq(item.boostDuration, 60);
+  }
+
+  function testReplaceItemsRequiresOwnerExistingItemAndCompatiblePosition() public {
+    ItemInput[] memory items = new ItemInput[](1);
+    items[0] = _item(BRONZE_AXE, EquipPosition.LEFT_HAND);
+    vm.prank(ALICE);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    itemNFT.replaceItems(items);
+
+    vm.expectRevert(abi.encodeWithSelector(ItemNFT.ItemDoesNotExist.selector, BRONZE_AXE));
+    itemNFT.replaceItems(items);
+
+    _addItem(BRONZE_AXE, EquipPosition.RIGHT_HAND, true);
+    vm.expectRevert(ItemNFT.EquipmentPositionShouldNotChange.selector);
+    itemNFT.replaceItems(items);
   }
 
   function testTransferableNFT() public {

@@ -6,8 +6,9 @@ import type {DeploymentPlan} from "./deploymentInventory"
 import type {DeploymentRegistry} from "./deploymentRegistry"
 import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
 import {codeSizeLimitArguments, toRpcTransaction} from "./reconciliation"
+import {gameDataContext} from "./gameDataAdapter"
+import {syncAdaptersFor, verifyGameData} from "./gameDataReconciliation"
 import {verifyShopPostconditions} from "./shopReconciliation"
-import {verifyGameDataPostconditions} from "./gameDataReconciliation"
 import {withCandidateLibraries} from "./upgradeReconciliation"
 import {verifyDeploymentWiring} from "./deploymentWiring"
 
@@ -227,8 +228,15 @@ export async function simulateDeploymentPlan(
     } else {
       onProgress?.("Shop postconditions remain deferred until the getter upgrade executes")
     }
-    onProgress?.("Verifying game-data postconditions at one block")
-    postconditionsVerified += await verifyGameDataPostconditions(provider, deployment, plan.gameData)
+    if (plan.gameData) {
+      onProgress?.("Verifying game-data postconditions at one block")
+      const blockTag = Number(await provider.send("eth_blockNumber", []))
+      postconditionsVerified += await verifyGameData(
+        gameDataContext(provider, deployment, blockTag),
+        plan.gameData,
+        syncAdaptersFor(provider, deployment, blockTag)
+      )
+    }
     onProgress?.(`Simulation verified ${postconditionsVerified} postconditions`)
     return {
       status: "passed",

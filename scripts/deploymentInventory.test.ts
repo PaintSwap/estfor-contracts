@@ -209,18 +209,10 @@ describe("deployment inventory", function () {
       shop: {operations: [{id: "shop:update"}]},
       gameData: {
         operations: [
-          {id: "data:pending", resource: "7"},
-          {id: "data:remaining", resource: "8"},
+          {id: "data:pending", domain: "avatars", resource: "7"},
+          {id: "data:remaining", domain: "avatars", resource: "8"},
         ],
-        domains: [
-          {
-            domain: "avatars",
-            operations: [
-              {id: "data:pending", resource: "7"},
-              {id: "data:remaining", resource: "8"},
-            ],
-          },
-        ],
+        domains: [{domain: "avatars"}],
       },
       pendingOperationIds: [],
       pendingCandidates: [],

@@ -6,6 +6,7 @@ import {stdError} from "forge-std/StdError.sol";
 
 import {FullGameStack} from "../utils/FullGameStack.sol";
 import {IRaidsGameData} from "../../contracts/interfaces/IGameData.sol";
+import {IRaidsReconciliation} from "../../contracts/interfaces/IClanDataReconciliation.sol";
 import {IOwnable} from "../../contracts/interfaces/IOwnable.sol";
 import {IRaids} from "../../contracts/interfaces/IRaids.sol";
 import {IClans as Clans} from "../../contracts/interfaces/IClans.sol";
@@ -15,6 +16,16 @@ import {ActionInput, ActionInfo, ACTIONCHOICE_MELEE_BASIC_SWORD} from "../../con
 import {ActionChoiceInput, EquipPosition, ItemInput} from "../../contracts/globals/players.sol";
 import {RAID_PASS, COMBAT_BASE} from "../../contracts/globals/items.sol";
 import {ILockedBankVaultsBattleResultDecoder, RaidBattleOutcomeData} from "../../contracts/test/interfaces/LockedBankVaultsBattleResultDecoder.sol";
+
+interface IBaseRaidAdmin {
+  error InvalidBaseRaidId(uint256 id);
+  error InvalidBaseRaidCount();
+  error RetainedBaseRaidMismatch(uint256 id);
+
+  function getMaxBaseRaidId() external view returns (uint16);
+  function configureBaseRaids(IRaids.BaseRaid[] calldata baseRaids) external;
+  function retireBaseRaids(uint16 expectedMaxBaseRaidId, uint16 newMaxBaseRaidId) external;
+}
 
 contract RaidsTest is FullGameStack {
   uint256 private constant CLAN_ID = 1;
@@ -59,20 +70,27 @@ contract RaidsTest is FullGameStack {
   }
 
   function testCanSpawnARaid() public {
+    _addBaseRaids(1, false, 1);
     vm.expectEmit(false, false, false, true, address(raids));
     emit IRaids.RequestSpawnRaid(playerId, 1);
     vm.prank(ALICE);
     raids.requestSpawnRaid(uint64(playerId));
   }
 
+  function testCannotSpawnRaidWithoutTemplates() public {
+    vm.expectRevert(IRaidsReconciliation.InvalidBaseRaidSpawnPool.selector);
+    vm.prank(ALICE);
+    raids.requestSpawnRaid(uint64(playerId));
+  }
+
   function testCannotSpawnRaidWhilePreviousRaidNotFinished() public {
+    _addBaseRaids(1, false, 1);
     vm.prank(ALICE);
     raids.requestSpawnRaid(uint64(playerId));
     vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
     vm.prank(ALICE);
     raids.requestSpawnRaid(uint64(playerId));
 
-    _addBaseRaids(1, false, 1);
     mockVRF.fulfill(1, address(raids));
     vm.expectRevert(IRaids.RaidInProgress.selector);
     vm.prank(ALICE);
@@ -130,16 +148,13 @@ contract RaidsTest is FullGameStack {
     IRaids.BaseRaid[] memory baseRaids = new IRaids.BaseRaid[](2);
     baseRaids[0] = _basicRaid();
     baseRaids[1] = _tierTwoRaid();
-    raids.addBaseRaids(_uints(2, 7), baseRaids);
+    raids.addBaseRaids(_uints(1, 2), baseRaids);
 
     IRaidsGameData reader = IRaidsGameData(address(raids));
-    assertEq(keccak256(abi.encode(reader.getBaseRaidIds(0, 8))), keccak256(abi.encode(_uint16s(2, 7))));
-    assertEq(reader.getBaseRaid(2).minHealth, 100);
-    assertEq(reader.getBaseRaid(2).maxHealth, 200);
-    assertEq(reader.getBaseRaid(7).tier, 2);
-
-    raids.addBaseRaids(_uints(70_000), _baseRaids(_basicRaid()));
-    assertEq(reader.getBaseRaid(70_000).minHealth, 100);
+    assertEq(keccak256(abi.encode(reader.getBaseRaidIds(0, 8))), keccak256(abi.encode(_uint16s(1, 2))));
+    assertEq(reader.getBaseRaid(1).minHealth, 100);
+    assertEq(reader.getBaseRaid(1).maxHealth, 200);
+    assertEq(reader.getBaseRaid(2).tier, 2);
 
     uint16[] memory combatActionIds = reader.getCombatActionIds();
     assertEq(combatActionIds.length, 5);
@@ -308,6 +323,143 @@ contract RaidsTest is FullGameStack {
     raids.addBaseRaids(_uints(1), _baseRaids(raid));
   }
 
+  function testConfigureBaseRaidsEditsAndAppendsWithoutResettingSpawnRange() public {
+    IBaseRaidAdmin admin = IBaseRaidAdmin(address(raids));
+    IRaidsGameData reader = IRaidsGameData(address(raids));
+    raids.addBaseRaids(_uints(1), _baseRaids(_basicRaid()));
+    vm.expectRevert(abi.encodeWithSelector(IBaseRaidAdmin.InvalidBaseRaidId.selector, 0));
+    raids.addBaseRaids(_uints(0), _baseRaids(_basicRaid()));
+    raids.addBaseRaids(_uints(3), _baseRaids(_trashRaid(1)));
+    raids.addBaseRaids(_uints(70_000), _baseRaids(_basicRaid()));
+    assertEq(admin.getMaxBaseRaidId(), 1);
+    assertEq(reader.getBaseRaid(70_000).minHealth, 100);
+    raids.addBaseRaids(_uints(2), _baseRaids(_basicRaid()));
+    assertEq(admin.getMaxBaseRaidId(), 2);
+
+    IRaids.BaseRaid[] memory templates = new IRaids.BaseRaid[](3);
+    templates[0] = _tierTwoRaid();
+    templates[1] = _basicRaid();
+    templates[2] = _trashRaid(1);
+    admin.configureBaseRaids(templates);
+    assertEq(admin.getMaxBaseRaidId(), 3);
+    assertEq(reader.getBaseRaid(1).tier, 2);
+    assertEq(reader.getBaseRaid(2).minHealth, 100);
+    assertEq(reader.getBaseRaid(3).minHealth, 1);
+  }
+
+  function testBaseRaidRetirementKeepsPendingFightLootAndStopsFutureSpawns() public {
+    _winningFightSetup(1, 2);
+    IBaseRaidAdmin admin = IBaseRaidAdmin(address(raids));
+    IRaidsGameData reader = IRaidsGameData(address(raids));
+    IRaids.RaidInfo memory spawned = raids.getRaidInfo(1);
+    assertEq(spawned.baseRaidId, 2);
+    IRaids.BaseRaid memory template = _trashRaid(1);
+    for (uint256 i; i < 16; ++i) {
+      template.randomLootTokenIds[i] = COOKED_MINNUS;
+      template.randomLootTokenAmounts[i] = 1;
+      template.randomChances[i] = type(uint16).max;
+    }
+    raids.editBaseRaids(_uints(2), _baseRaids(template));
+    _requestFight();
+    admin.retireBaseRaids(2, 1);
+    assertEq(admin.getMaxBaseRaidId(), 1);
+    assertEq(keccak256(abi.encode(reader.getBaseRaid(2))), keccak256(abi.encode(template)));
+    assertEq(keccak256(abi.encode(raids.getRaidInfo(1))), keccak256(abi.encode(spawned)));
+
+    RaidBattleOutcomeData memory outcome = _fulfillOutcome(2, 100_000, true);
+    assertTrue(outcome.defeatedRaid);
+    uint256 bossLoot;
+    for (uint256 i; i < outcome.lootTokenIds.length; ++i) {
+      if (outcome.lootTokenIds[i] == COOKED_MINNUS) bossLoot += outcome.lootTokenAmounts[i];
+    }
+    assertEq(bossLoot, 32);
+    vm.warp(block.timestamp + 8 hours);
+    vm.prank(ALICE);
+    raids.requestSpawnRaid(uint64(playerId));
+    mockVRF.fulfill(3, address(raids));
+    for (uint256 id = 4; id <= 6; ++id) assertEq(raids.getRaidInfo(id).baseRaidId, 1);
+  }
+
+  function testBaseRaidRetirementRejectsStaleCapAndRetainedTemplateOverwrite() public {
+    IBaseRaidAdmin admin = IBaseRaidAdmin(address(raids));
+    _addBaseRaids(2, false, 1);
+    IRaids.BaseRaid[] memory templates = new IRaids.BaseRaid[](2);
+    templates[0] = _basicRaid();
+    templates[1] = _tierTwoRaid();
+    bytes memory ownerError = abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE);
+    vm.expectRevert(ownerError);
+    vm.prank(ALICE);
+    admin.configureBaseRaids(templates);
+    vm.expectRevert(ownerError);
+    vm.prank(ALICE);
+    admin.retireBaseRaids(2, 1);
+    vm.expectRevert(IBaseRaidAdmin.InvalidBaseRaidCount.selector);
+    admin.retireBaseRaids(3, 1);
+    vm.expectRevert(IBaseRaidAdmin.InvalidBaseRaidCount.selector);
+    admin.retireBaseRaids(2, 0);
+
+    admin.retireBaseRaids(2, 1);
+    vm.expectRevert(IRaids.RaidDoesNotExist.selector);
+    raids.editBaseRaids(_uints(2), _baseRaids(_tierTwoRaid()));
+    vm.expectRevert(abi.encodeWithSelector(IBaseRaidAdmin.RetainedBaseRaidMismatch.selector, 2));
+    admin.configureBaseRaids(templates);
+    assertEq(admin.getMaxBaseRaidId(), 1);
+    templates[1] = _basicRaid();
+    admin.configureBaseRaids(templates);
+    assertEq(admin.getMaxBaseRaidId(), 2);
+  }
+
+  function testRetirementGuardsPendingSpawnAndPrunesTheExplicitPool() public {
+    IBaseRaidAdmin admin = IBaseRaidAdmin(address(raids));
+    IRaidsReconciliation pool = IRaidsReconciliation(address(raids));
+    _addBaseRaids(2, false, 1);
+    raids.addBaseRaids(_uints(500), _baseRaids(_basicRaid()));
+    pool.setBaseRaidSpawnIds(_uint16s(2));
+
+    vm.prank(ALICE);
+    raids.requestSpawnRaid(uint64(playerId));
+    vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
+    admin.retireBaseRaids(2, 1);
+    vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
+    admin.configureBaseRaids(_baseRaids(_basicRaid()));
+    vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
+    raids.editBaseRaids(_uints(2), _baseRaids(_tierTwoRaid()));
+    vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
+    raids.addBaseRaids(_uints(3), _baseRaids(_basicRaid()));
+    vm.expectRevert(IRaids.PreviousRaidNotSpawnedYet.selector);
+    raids.setCombatActions(_uint16s(2001));
+    mockVRF.fulfill(1, address(raids));
+    assertEq(raids.getRaidInfo(1).baseRaidId, 2);
+
+    pool.setBaseRaidSpawnIds(_uint16s(2, 500));
+    admin.retireBaseRaids(2, 1);
+    (uint16[] memory ids, bool configured) = pool.getBaseRaidSpawnIds();
+    assertTrue(configured);
+    assertEq(ids.length, 1);
+    assertEq(ids[0], 500);
+    assertFalse(pool.isBaseRaidActive(2));
+    vm.expectRevert(abi.encodeWithSelector(IBaseRaidAdmin.InvalidBaseRaidId.selector, 2));
+    pool.setBaseRaidActive(2, true);
+    vm.expectRevert(IRaidsReconciliation.InvalidBaseRaidSpawnPool.selector);
+    pool.setBaseRaidSpawnIds(_uint16s(2));
+
+    vm.warp(block.timestamp + 8 hours);
+    vm.prank(ALICE);
+    raids.requestSpawnRaid(uint64(playerId));
+    mockVRF.fulfill(2, address(raids));
+    assertEq(raids.getRaidInfo(4).baseRaidId, 500);
+
+    IRaids.BaseRaid[] memory templates = new IRaids.BaseRaid[](2);
+    templates[0] = _basicRaid();
+    templates[1] = _basicRaid();
+    admin.configureBaseRaids(templates);
+    assertTrue(pool.isBaseRaidActive(2));
+    (ids, configured) = pool.getBaseRaidSpawnIds();
+    assertTrue(configured);
+    assertEq(ids.length, 1);
+    assertEq(ids[0], 500);
+  }
+
   function _fulfillOutcome(
     uint256 requestId,
     uint256 seed,
@@ -356,7 +508,11 @@ contract RaidsTest is FullGameStack {
   }
 
   function _winningFightSetup(uint8 tier) private {
-    _addBaseRaids(3, true, tier);
+    _winningFightSetup(tier, 3);
+  }
+
+  function _winningFightSetup(uint8 tier, uint256 count) private {
+    _addBaseRaids(count, true, tier);
     _assign();
     Skill[5] memory skills = [Skill.MELEE, Skill.RANGED, Skill.MAGIC, Skill.HEALTH, Skill.DEFENCE];
     for (uint256 i; i < skills.length; ++i) {

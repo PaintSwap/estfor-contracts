@@ -13,6 +13,11 @@ import {BoostType, Skill, CombatStats} from "../../contracts/globals/misc.sol";
 import {EquipPosition, ItemInput} from "../../contracts/globals/players.sol";
 import {ILockedBankVaultsBattleResultDecoder, TerritoryBattleResultData} from "../../contracts/test/interfaces/LockedBankVaultsBattleResultDecoder.sol";
 
+interface ITerritoryEmissionAdmin {
+  function setTerritoryEmissions(ITerritories.TerritoryInput[] calldata allocation) external;
+  function upgradeToAndCall(address implementation, bytes calldata data) external payable;
+}
+
 contract TerritoriesTest is FullGameStack {
   uint256 private constant CLAN_ID = 1;
   uint256 private constant TERRITORY_ID = 1;
@@ -342,11 +347,13 @@ contract TerritoriesTest is FullGameStack {
     territories.editTerritories(_territoryInputs(1, 90));
     territories.addTerritories(inputs);
     assertEq(territories.getTerritory(26).percentageEmissions, 10);
+    assertEq(territories.getTotalEmissionPercentage(), 1000);
   }
 
   function testEditTerritory() public {
     territories.editTerritories(_territoryInputs(1, 90));
     assertEq(territories.getTerritory(1).percentageEmissions, 90);
+    assertEq(territories.getTotalEmissionPercentage(), 990);
     for (uint256 i = 2; i <= 25; ++i) {
       uint16 expected = i <= 5
         ? 100
@@ -354,6 +361,74 @@ contract TerritoriesTest is FullGameStack {
           ? 30
           : 20;
       assertEq(territories.getTerritory(i).percentageEmissions, expected);
+    }
+  }
+
+  function testSetTerritoryEmissionsRepairsLegacyTotalAndPreservesRuntime() public {
+    _claim(ALICE, CLAN_ID, TERRITORY_ID, playerId, 1);
+    brush.mint(ALICE, 100 ether);
+    vm.startPrank(ALICE);
+    brush.approve(address(territories), 100 ether);
+    territories.addUnclaimedEmissions(100 ether);
+    vm.stopPrank();
+    territories.setMinimumMMRs(_uints(1), _uint16s(400));
+
+    ITerritoryEmissionAdmin admin = ITerritoryEmissionAdmin(address(territories));
+    admin.upgradeToAndCall(_deployArtifact("contracts/old/TerritoriesV2.sol:TerritoriesV2"), "");
+    territories.editTerritories(_territoryInputs(1, 90));
+    territories.setMinimumMMRs(_uints(26), _uint16s(999));
+    assertEq(territories.getTotalEmissionPercentage(), 222);
+    ITerritories.Territory memory expected = territories.getTerritory(1);
+    assertEq(expected.clanIdOccupier, CLAN_ID);
+    assertGt(expected.unclaimedEmissions, 0);
+    admin.upgradeToAndCall(_deployArtifact("contracts/Clans/Territories.sol:Territories"), "");
+
+    ITerritories.TerritoryInput[] memory inputs = _allocation(26);
+    inputs[0].percentageEmissions = 85;
+    inputs[25] = ITerritories.TerritoryInput(26, 15);
+    vm.expectRevert(ITerritories.InvalidTerritoryId.selector);
+    territories.setMinimumMMRs(_uints(26), _uint16s(250));
+    ITerritories.TerritoryInput[] memory edits = _allocation(25);
+    edits[0] = inputs[0];
+    ITerritories.TerritoryInput[] memory additions = _territoryInputs(26, 15);
+    vm.expectEmit(false, false, false, true, address(territories));
+    emit ITerritories.EditTerritories(edits);
+    vm.expectEmit(false, false, false, true, address(territories));
+    emit ITerritories.AddTerritories(additions);
+    admin.setTerritoryEmissions(inputs);
+    assertEq(territories.getTerritory(26).minimumMMR, 0);
+    territories.setMinimumMMRs(_uints(26), _uint16s(250));
+
+    expected.percentageEmissions = 85;
+    assertEq(keccak256(abi.encode(territories.getTerritory(1))), keccak256(abi.encode(expected)));
+    assertEq(territories.getTerritory(26).minimumMMR, 250);
+    assertEq(territories.getTotalEmissionPercentage(), 1000);
+  }
+
+  function testSetTerritoryEmissionsRejectsRemovalsHolesAndOverAllocation() public {
+    ITerritoryEmissionAdmin admin = ITerritoryEmissionAdmin(address(territories));
+    ITerritories.TerritoryInput[] memory inputs = _allocation(25);
+    vm.expectRevert(abi.encodeWithSignature("OwnableUnauthorizedAccount(address)", ALICE));
+    vm.prank(ALICE);
+    admin.setTerritoryEmissions(inputs);
+    ITerritories.TerritoryInput[] memory shortAllocation = _allocation(24);
+    vm.expectRevert(ITerritories.InvalidTerritoryId.selector);
+    admin.setTerritoryEmissions(shortAllocation);
+    inputs[0].percentageEmissions += 1;
+    vm.expectRevert(ITerritories.InvalidEmissionPercentage.selector);
+    admin.setTerritoryEmissions(inputs);
+    assertEq(territories.getTotalEmissionPercentage(), 1000);
+    inputs[0].percentageEmissions -= 1;
+    territories.removeTerritories(_uints(1));
+    vm.expectRevert(ITerritories.InvalidTerritoryId.selector);
+    admin.setTerritoryEmissions(inputs);
+  }
+
+  function _allocation(uint256 length) private view returns (ITerritories.TerritoryInput[] memory inputs) {
+    ITerritories.Territory[] memory rows = territories.getTerrorities();
+    inputs = new ITerritories.TerritoryInput[](length);
+    for (uint256 i; i < length && i < rows.length; ++i) {
+      inputs[i] = ITerritories.TerritoryInput(rows[i].territoryId, rows[i].percentageEmissions);
     }
   }
 

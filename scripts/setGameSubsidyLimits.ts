@@ -1,19 +1,12 @@
-import {ethers, artifacts} from "hardhat"
-import {GAME_SUBSIDISATION_REGISTRY_ADDRESS, GLOBAL_EVENT_ADDRESS} from "./contractAddresses"
-import {EstforConstants} from "@paintswap/estfor-definitions"
-import {getSafeUpgradeTransaction, initialiseSafe, isBeta, sendTransactionSetToSafe} from "./utils"
+import {ethers} from "hardhat"
+import {GAME_SUBSIDISATION_REGISTRY_ADDRESS, SELECTED_DEPLOYMENT} from "./contractAddresses"
+import {initialiseSafe, sendTransactionSetToSafe} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
 import {GameSubsidisationRegistry__factory} from "../typechain-types"
-import {subsidyGroups} from "./data/groupSubsidyLimits"
-import {loadSelectedDeployment} from "./deploymentRegistry"
-import {ARTIFACT_CONTRACT_NAMES} from "./deploymentArtifacts"
+import {getSubsidyGroups} from "./data/groupSubsidyLimits"
 
 async function main() {
-  const groups = subsidyGroups(
-    loadSelectedDeployment(),
-    (name) => new ethers.Interface(artifacts.readArtifactSync(ARTIFACT_CONTRACT_NAMES[name]).abi)
-  )
-  const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
+  const [, , proposer] = await ethers.getSigners()
   const network = await ethers.provider.getNetwork()
   const {useSafe, apiKit, protocolKit} = await initialiseSafe(network)
   console.log(
@@ -24,12 +17,14 @@ async function main() {
     const transactionSet: MetaTransactionData[] = []
     const iface = GameSubsidisationRegistry__factory.createInterface()
 
+    const groups = getSubsidyGroups(SELECTED_DEPLOYMENT)
     const contractAddresses = groups.flatMap((g) => g.selectors.map((s) => s.contract))
     const selectors = groups.flatMap((g) => g.selectors.map((s) => s.selector))
     const groupIds = groups.flatMap((g) => g.selectors.map((s) => s.groupId))
 
     const limitGroupIds = groups.map((g) => g.groupId)
-    const limits = groups.map((g) => g.limit * (isBeta ? 10 : 1)) // In beta we set higher limits to allow more testing, will be reduced to intended limits for mainnet launch
+    const multiplier = SELECTED_DEPLOYMENT.profile === "beta" ? 10 : 1
+    const limits = groups.map((g) => g.limit * multiplier)
 
     transactionSet.push({
       to: GAME_SUBSIDISATION_REGISTRY_ADDRESS,

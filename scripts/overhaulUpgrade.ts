@@ -22,7 +22,7 @@ import {allActionChoiceIdsAlchemy, allActionChoiceIdsForging} from "./data/actio
 import {allActionChoicesAlchemy, allActionChoicesForging} from "./data/actionChoices"
 import {EstforConstants} from "@paintswap/estfor-definitions"
 import {allActions} from "./data/actions"
-import {avatarIds, avatarInfos} from "./data/avatars"
+import {getAvatarSeedArgs} from "./data/avatars"
 import {allItems} from "./data/items"
 import {allShopItems} from "./data/shopItems"
 import {QuestInput, allQuests, allQuestsMinRequirements, defaultMinRequirements} from "./data/quests"
@@ -360,7 +360,7 @@ async function main() {
 
   console.log("Set new action choices")
 
-  tx = await playerNFT.setAvatars(avatarIds, avatarInfos)
+  tx = await playerNFT.setAvatars(...getAvatarSeedArgs())
   await tx.wait()
   console.log("set avatars")
 

@@ -11,6 +11,11 @@ import {IOwnable} from "../../contracts/interfaces/IOwnable.sol";
 import {IRaidsGameData, IClansGameData} from "../../contracts/interfaces/IGameData.sol";
 import {IClansReconciliation, IRaidsReconciliation, IClanBattleSkillsReconciliation, IPVPBattleSkillsReconciliation, ITerritoriesReconciliation} from "../../contracts/interfaces/IClanDataReconciliation.sol";
 import {Skill} from "../../contracts/globals/misc.sol";
+import {BattleSkillLibrary} from "../../contracts/libraries/BattleSkillLibrary.sol";
+
+interface IPVPBattleSkillValidation {
+  error ZeroSkillsToCompare();
+}
 
 contract ClanDataReconciliationTest is FullGameStack {
   IClansReconciliation private clanData;
@@ -254,14 +259,14 @@ contract ClanDataReconciliationTest is FullGameStack {
     data.replaceComparableSkills(skills, 2);
     assertEq(keccak256(abi.encode(data.getComparableSkills())), keccak256(abi.encode(skills)));
     assertEq(data.getNumSkillsToCompare(), 2);
-    vm.expectRevert(IPVPBattleground.TooManySkillsToCompare.selector);
+    vm.expectRevert(IPVPBattleSkillValidation.ZeroSkillsToCompare.selector);
     data.replaceComparableSkills(skills, 0);
     vm.expectRevert(IPVPBattleground.TooManySkillsToCompare.selector);
     data.replaceComparableSkills(skills, 3);
     vm.expectRevert(IPVPBattleground.TooManySkillsToCompare.selector);
     data.replaceComparableSkills(_battleSkills(), 17);
     skills[1] = skills[0];
-    vm.expectRevert(abi.encodeWithSelector(IPVPBattleground.InvalidSkill.selector, skills[0]));
+    vm.expectRevert(abi.encodeWithSelector(BattleSkillLibrary.DuplicateSkill.selector, skills[0]));
     data.replaceComparableSkills(skills, 2);
     assertEq(data.getComparableSkills().length, 2);
   }
@@ -293,13 +298,13 @@ contract ClanDataReconciliationTest is FullGameStack {
     data.replaceComparableSkills(skills);
     data.replaceComparableSkills(skills);
     assertEq(keccak256(abi.encode(data.getComparableSkills())), keccak256(abi.encode(skills)));
-    vm.expectRevert(ITerritories.LengthMismatch.selector);
+    vm.expectRevert(BattleSkillLibrary.EmptySkills.selector);
     data.replaceComparableSkills(new Skill[](0));
     skills[1] = skills[0];
-    vm.expectRevert(abi.encodeWithSelector(ITerritories.InvalidSkill.selector, skills[0]));
+    vm.expectRevert(abi.encodeWithSelector(BattleSkillLibrary.DuplicateSkill.selector, skills[0]));
     data.replaceComparableSkills(skills);
     skills[1] = Skill.COMBAT;
-    vm.expectRevert(abi.encodeWithSelector(ITerritories.InvalidSkill.selector, Skill.COMBAT));
+    vm.expectRevert(abi.encodeWithSelector(BattleSkillLibrary.InvalidSkill.selector, Skill.COMBAT));
     data.replaceComparableSkills(skills);
     assertEq(data.getComparableSkills().length, 2);
   }

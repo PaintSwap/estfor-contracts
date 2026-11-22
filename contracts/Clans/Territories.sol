@@ -25,10 +25,11 @@ import {BattleResultEnum} from "../globals/clans.sol";
 
 import {ClanBattleLibrary} from "./ClanBattleLibrary.sol";
 import {EstforLibrary} from "../EstforLibrary.sol";
+import {BattleSkillLibrary} from "../libraries/BattleSkillLibrary.sol";
 
 import {IActivityPoints, IActivityPointsCaller, ActivityType} from "../ActivityPoints/interfaces/IActivityPoints.sol";
 
-/// @custom:oz-upgrades-from TerritoriesV2
+/// @custom:oz-upgrades-from TerritoriesV3
 contract Territories is
   UUPSUpgradeable,
   OwnableUpgradeable,
@@ -37,6 +38,8 @@ contract Territories is
   IActivityPointsCaller
 {
   using SafeCast for uint256;
+
+  event ReplaceComparableSkills(Skill[] skills);
 
   uint256 private constant NUM_WORDS = 7;
   uint256 public constant override MAX_DAILY_EMISSIONS = 10000 ether;
@@ -148,7 +151,7 @@ contract Territories is
 
     setAttackCooldown(attackingCooldown);
     setExpectedGasLimitFulfill(3_000_000);
-    setComparableSkills(comparableSkills);
+    replaceComparableSkills(comparableSkills);
     setMaxClanCombatants(maxClanCombatants);
     addTerritories(territories);
   }
@@ -496,17 +499,10 @@ contract Territories is
     uint256 nextTerritoryId = _nextTerritoryId;
     for (uint256 i; i < territories.length; ++i) {
       TerritoryInput calldata territoryInput = territories[i];
-      _checkTerritory(territories[i]);
+      _checkTerritory(territoryInput);
       require(i + nextTerritoryId == territoryInput.territoryId, InvalidTerritoryId());
 
-      _territories[territoryInput.territoryId] = Territory({
-        territoryId: territoryInput.territoryId,
-        clanIdOccupier: 0,
-        percentageEmissions: territoryInput.percentageEmissions,
-        unclaimedEmissions: 0,
-        lastClaimTimestamp: 0,
-        minimumMMR: 0
-      });
+      _appendTerritory(territoryInput);
       totalEmissionPercentage += territoryInput.percentageEmissions;
     }
 
@@ -521,11 +517,13 @@ contract Territories is
   function editTerritories(TerritoryInput[] calldata territories) external override onlyOwner {
     uint256 totalEmissionPercentage = _totalEmissionPercentage;
     for (uint256 i; i < territories.length; ++i) {
-      _checkTerritory(territories[i]);
-      require(_territories[territories[i].territoryId].territoryId != 0, InvalidTerritoryId());
-      totalEmissionPercentage -= _territories[territories[i].territoryId].percentageEmissions;
-      totalEmissionPercentage += territories[i].percentageEmissions;
-      _territories[territories[i].territoryId].percentageEmissions = territories[i].percentageEmissions;
+      TerritoryInput calldata input = territories[i];
+      _checkTerritory(input);
+      Territory storage territory = _territories[input.territoryId];
+      require(territory.territoryId != 0, InvalidTerritoryId());
+      totalEmissionPercentage -= territory.percentageEmissions;
+      totalEmissionPercentage += input.percentageEmissions;
+      territory.percentageEmissions = input.percentageEmissions;
     }
 
     require(totalEmissionPercentage <= 100 * PERCENTAGE_EMISSION_MUL, InvalidEmissionPercentage());
@@ -551,6 +549,45 @@ contract Territories is
     emit AddTerritories(territories);
   }
 
+  /// @notice Set the allocation for a contiguous territory prefix without removing any assigned ID.
+  function setTerritoryEmissions(TerritoryInput[] calldata territories) external onlyOwner {
+    uint256 existingCount = uint256(_nextTerritoryId) - 1;
+    require(territories.length >= existingCount, InvalidTerritoryId());
+    uint256 totalEmissionPercentage;
+    for (uint256 i; i < territories.length; ++i) {
+      TerritoryInput calldata input = territories[i];
+      _checkTerritory(input);
+      require(input.territoryId == i + 1, InvalidTerritoryId());
+      if (i < existingCount) {
+        Territory storage territory = _territories[input.territoryId];
+        require(territory.territoryId != 0, InvalidTerritoryId());
+        territory.percentageEmissions = input.percentageEmissions;
+      } else {
+        _appendTerritory(input);
+      }
+      totalEmissionPercentage += input.percentageEmissions;
+    }
+    require(totalEmissionPercentage <= 100 * PERCENTAGE_EMISSION_MUL, InvalidEmissionPercentage());
+    _totalEmissionPercentage = uint16(totalEmissionPercentage);
+    _nextTerritoryId = (territories.length + 1).toUint16();
+    // Indexers distinguish edits (keep territory state) from additions (create territory state).
+    if (existingCount != 0) emit EditTerritories(territories[:existingCount]);
+    if (territories.length > existingCount) emit AddTerritories(territories[existingCount:]);
+  }
+
+  function _appendTerritory(TerritoryInput calldata input) private {
+    require(_territories[input.territoryId].territoryId == 0, InvalidTerritoryId());
+    // Older implementations allowed MMR writes to unallocated IDs.
+    _territories[input.territoryId] = Territory({
+      territoryId: input.territoryId,
+      clanIdOccupier: 0,
+      percentageEmissions: input.percentageEmissions,
+      unclaimedEmissions: 0,
+      lastClaimTimestamp: 0,
+      minimumMMR: 0
+    });
+  }
+
   function removeTerritories(uint256[] calldata territoryIds) external override onlyOwner {
     uint256 totalEmissionPercentage = _totalEmissionPercentage;
     for (uint256 i; i < territoryIds.length; ++i) {
@@ -570,22 +607,11 @@ contract Territories is
     require(territoryIds.length == minimumMMRs.length, LengthMismatch());
 
     for (uint256 i; i < territoryIds.length; ++i) {
-      require(_territories[territoryIds[i]].territoryId != 0, InvalidTerritoryId());
-      _territories[territoryIds[i]].minimumMMR = minimumMMRs[i];
+      Territory storage territory = _territories[territoryIds[i]];
+      require(territory.territoryId != 0, InvalidTerritoryId());
+      territory.minimumMMR = minimumMMRs[i];
     }
     emit SetMinimumMMRs(territoryIds, minimumMMRs); // TODO: Currently not used elsewhere
-  }
-
-  /// @notice Replaces, rather than appends to, the battle skill pool.
-  function replaceComparableSkills(Skill[] calldata skills) external onlyOwner {
-    require(skills.length != 0, LengthMismatch());
-    for (uint256 i; i < skills.length; ++i) {
-      for (uint256 j; j < i; ++j) {
-        require(skills[i] != skills[j], InvalidSkill(skills[i]));
-      }
-    }
-    delete _comparableSkills;
-    setComparableSkills(skills);
   }
 
   function setComparableSkills(Skill[] calldata skills) public override onlyOwner {
@@ -594,6 +620,14 @@ contract Territories is
 
       _comparableSkills.push(skills[i]);
     }
+    emit SetComparableSkills(skills);
+  }
+
+  /// @notice Replaces, rather than appends to, the battle skill pool.
+  function replaceComparableSkills(Skill[] calldata skills) public onlyOwner {
+    BattleSkillLibrary.validate(skills);
+    _comparableSkills = skills;
+    emit ReplaceComparableSkills(skills);
     emit SetComparableSkills(skills);
   }
 

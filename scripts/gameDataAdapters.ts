@@ -7,7 +7,7 @@ import type {
   GameDataRecord,
   GameDataValue,
   GameDataSnapshot,
-} from "./gameDataReconciliation"
+} from "./gameDataDiscovery"
 import {allItems} from "./data/items"
 import {allQuests, allQuestsMinRequirements} from "./data/quests"
 import {allActions} from "./data/actions"
@@ -21,7 +21,7 @@ import {allPassiveActions} from "./data/passiveActions"
 import {allBasePets} from "./data/pets"
 import {allXPThresholdRewards} from "./data/xpThresholdRewards"
 import {allFullAttireBonuses} from "./data/fullAttireBonuses"
-import {avatarIds, avatarInfos} from "./data/avatars"
+import {getAvatarSeedArgs, getDesiredAvatars} from "./data/avatars"
 import {allDailyRewards, allWeeklyRewards} from "./data/dailyRewards"
 import {allOrderBookTokenIdInfos} from "./data/orderbookTokenIdInfos"
 import {allClanTiers, allClanTiersBeta} from "./data/clans"
@@ -115,6 +115,7 @@ function keyed(
 
 export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapter[] {
   const adapters: GameDataAdapter[] = []
+  const [avatarIds, avatarInfos] = getAvatarSeedArgs()
   const subsidies = subsidyGroups(deployment)
   const selectors = new Map<string, string>(
     subsidies.flatMap((group) =>
@@ -510,7 +511,7 @@ export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapte
       const completeness = await discoveryStatus(ctx)
       const keys = new Set([
         ...(await ctx.index("getAvatarIds", await ctx.call("getAvatarCount"))),
-        ...avatarIds.map(String),
+        ...getDesiredAvatars().knownIds.map(String),
       ])
       const records = []
       for (const id of keys) {

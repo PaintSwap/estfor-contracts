@@ -131,6 +131,28 @@ contract QuestsTest is FullGameStack {
     _addQuests(_quests(firemakingQuest));
   }
 
+  function testReAddQuestReplacesAllMinimumRequirements() public {
+    QuestInput[] memory inputs = _quests(firemakingQuest);
+    IQuests.MinimumRequirement[3][] memory requirements = _minRequirements(1);
+    requirements[0][0] = IQuests.MinimumRequirement(Skill.HEALTH, 3_000);
+    requirements[0][1] = IQuests.MinimumRequirement(Skill.WOODCUTTING, 5_000);
+    requirements[0][2] = IQuests.MinimumRequirement(Skill.FIREMAKING, 7_000);
+    quests.addQuests(inputs, requirements);
+    quests.removeQuest(firemakingQuest.questId);
+
+    IQuests.MinimumRequirement[3][] memory noRequirements = _minRequirements(1);
+    quests.addQuests(inputs, noRequirements);
+
+    IQuestsGameData reader = IQuestsGameData(address(quests));
+    assertEq(
+      keccak256(abi.encode(reader.getMinimumRequirements(firemakingQuest.questId))),
+      keccak256(abi.encode(noRequirements[0]))
+    );
+    vm.prank(ALICE);
+    players.activateQuest(playerId, firemakingQuest.questId);
+    assertEq(quests.activeQuests(playerId).questId, firemakingQuest.questId);
+  }
+
   function testShouldAddMultipleQuestsCorrectly() public {
     QuestInput[] memory questsToAdd = _quests(firemakingQuest, firemakingQuestLog);
     quests.addQuests(questsToAdd, _minRequirements(2));

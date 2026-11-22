@@ -26,10 +26,11 @@ import {ClanBattleLibrary} from "./ClanBattleLibrary.sol";
 import {EstforLibrary} from "../EstforLibrary.sol";
 import {LockedBankVaultsLibrary} from "./LockedBankVaultsLibrary.sol";
 import {BankRelay} from "./BankRelay.sol";
+import {BattleSkillLibrary} from "../libraries/BattleSkillLibrary.sol";
 
 import {IActivityPoints, IActivityPointsCaller, ActivityType} from "../ActivityPoints/interfaces/IActivityPoints.sol";
 
-/// @custom:oz-upgrades-from LockedBankVaultsV2
+/// @custom:oz-upgrades-from LockedBankVaultsV3
 contract LockedBankVaults is
   UUPSUpgradeable,
   OwnableUpgradeable,
@@ -37,6 +38,8 @@ contract LockedBankVaults is
   ILockedBankVaults,
   IActivityPointsCaller
 {
+  event ReplaceComparableSkills(Skill[] skills);
+
   struct PendingAttack {
     uint40 clanId;
     uint40 defendingClanId;
@@ -175,7 +178,7 @@ contract LockedBankVaults is
     setExpectedGasLimitFulfill(3_500_000);
     setKValues(32, 32);
     setMaxClanCombatants(maxClanCombatants);
-    setComparableSkills(comparableSkills);
+    replaceComparableSkills(comparableSkills);
     setMMRAttackDistance(mmrAttackDistance);
     setMaxLockedVaults(maxLockedVaults);
     _nextPendingAttackId = 1;
@@ -575,24 +578,20 @@ contract LockedBankVaults is
     return _comparableSkills;
   }
 
-  /// @notice Replaces, rather than appends to, the battle skill pool.
-  function replaceComparableSkills(Skill[] calldata skills) external onlyOwner {
-    require(skills.length != 0, LengthMismatch());
-    for (uint256 i; i < skills.length; ++i) {
-      for (uint256 j; j < i; ++j) {
-        require(skills[i] != skills[j], InvalidSkill(skills[i]));
-      }
-    }
-    delete _comparableSkills;
-    setComparableSkills(skills);
-  }
-
   function setComparableSkills(Skill[] calldata skills) public override onlyOwner {
     for (uint256 i = 0; i < skills.length; ++i) {
       require(skills[i] != Skill.NONE && skills[i] != Skill.COMBAT, InvalidSkill(skills[i]));
 
       _comparableSkills.push(skills[i]);
     }
+    emit SetComparableSkills(skills);
+  }
+
+  /// @notice Replaces, rather than appends to, the battle skill pool.
+  function replaceComparableSkills(Skill[] calldata skills) public onlyOwner {
+    BattleSkillLibrary.validate(skills);
+    _comparableSkills = skills;
+    emit ReplaceComparableSkills(skills);
     emit SetComparableSkills(skills);
   }
 

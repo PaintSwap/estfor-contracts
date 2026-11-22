@@ -31,7 +31,7 @@ import {
   allActionChoiceIdsSmithing,
 } from "./data/actionChoiceIds"
 import {allActions} from "./data/actions"
-import {avatarIds, avatarInfos} from "./data/avatars"
+import {getAvatarSeedArgs} from "./data/avatars"
 import {allClanTiers, allClanTiersBeta} from "./data/clans"
 import {cosmeticInfos, cosmeticTokenIds} from "./data/cosmetics"
 import {allDailyRewards, allWeeklyRewards} from "./data/dailyRewards"
@@ -68,6 +68,8 @@ if (ADD_TEST_DATA && !IS_BETA) throw new Error("ADD_TEST_DATA requires IS_BETA=t
 
 const clanTiers = IS_BETA ? allClanTiersBeta : allClanTiers
 const {buyableItems: shopItems, unsellableItemIds} = getShopData(IS_BETA ? "beta" : "live")
+const avatarSeedArgs = getAvatarSeedArgs()
+const [avatarIds] = avatarSeedArgs
 const itemsBaseUri = IS_BETA
   ? "ipfs://bafybeibh3pzpeovube6h5gojythns2edu47qpnfvc5ssqmtv3ojqph7r4e/"
   : "ipfs://bafybeig6rmsasqsuuivh2qltd5wujirbaaxeyahyfl6pbo77gidrkg6zim/"
@@ -394,7 +396,7 @@ function prepareInitializers(): void {
 }
 
 function prepareSeedCalls(): void {
-  writeCall("avatars", "PlayerNFT", "setAvatars", [avatarIds, avatarInfos])
+  writeCall("avatars", "PlayerNFT", "setAvatars", avatarSeedArgs)
   manifest.entries.avatars = avatarIds.length
   writeCall("cosmetics", "Cosmetics", "setCosmetics", [cosmeticTokenIds, cosmeticInfos])
   manifest.entries.cosmetics = cosmeticTokenIds.length

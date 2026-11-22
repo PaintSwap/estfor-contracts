@@ -121,6 +121,31 @@ contract RewardsTest is FullGameStack {
     assertEq(thresholds[1].rewards[0].amount, 4);
   }
 
+  function testEmptyEditClearsOnlyTheTargetXPReward() public {
+    XPThresholdReward[] memory cleared = _thresholds(500, BRONZE_BAR, 3);
+    players.addXPThresholdRewards(cleared);
+    players.addXPThresholdRewards(_thresholds(1000, BRONZE_HELMET, 4));
+    cleared[0].rewards = new Equipment[](0);
+    players.editXPThresholdRewards(cleared);
+
+    XPThresholdReward[] memory remaining = IPlayersGameData(address(players)).getXPThresholdRewards();
+    assertEq(remaining.length, 1);
+    assertEq(remaining[0].xpThreshold, 1000);
+
+    QueuedActionInput memory action = _setupWoodcutting(100 * GUAR_MUL, 3600, LOG, 1000);
+    _start(_actions(action));
+    vm.warp(block.timestamp + action.timespan);
+    PendingQueuedActionState memory state = players.getPendingQueuedActionState(ALICE, playerId);
+    assertEq(state.xpRewardItemTokenIds.length, 1);
+    _assertXPReward(state, 0, BRONZE_HELMET, 4);
+    _process();
+    assertEq(itemNFT.balanceOf(ALICE, BRONZE_BAR), 0);
+    assertEq(itemNFT.balanceOf(ALICE, BRONZE_HELMET), 4);
+
+    players.addXPThresholdRewards(_thresholds(500, BRONZE_BAR, 3));
+    assertEq(IPlayersGameData(address(players)).getXPThresholdRewards().length, 2);
+  }
+
   function testModifyXPAwardsThresholdRewardsOnlyOnce() public {
     uint256 ticketBalance = itemNFT.balanceOf(ALICE, ACTIVITY_TICKET);
     if (ticketBalance != 0) {
@@ -184,6 +209,31 @@ contract RewardsTest is FullGameStack {
     _process();
     assertEq(itemNFT.balanceOf(ALICE, BRONZE_ARROW), 1);
     assertEq(itemNFT.balanceOf(ALICE, ENCHANTED_LOG), 40);
+  }
+
+  function testRetiredWorldActionPreservesQueuedXPAndDeferredRewards() public {
+    QueuedActionInput memory action = _setupWoodcuttingWithRandomReward(3600);
+    _requestAndFulfillSeeded(0);
+    _requestAndFulfillSeeded(0);
+    _start(_actions(action));
+
+    vm.warp(block.timestamp + 1810);
+    worldActions.setActionAvailability(action.actionId, false);
+    vm.expectRevert(PlayersBase.ActionNotAvailable.selector);
+    _start(_actions(action));
+
+    vm.warp(block.timestamp + 1790);
+    PendingQueuedActionState memory state = players.getPendingQueuedActionState(ALICE, playerId);
+    assertGt(state.actionMetadatas[0].xpGained, 0);
+    _process();
+    assertEq(itemNFT.balanceOf(ALICE, ENCHANTED_LOG), 40);
+    assertEq(players.getPendingRandomRewards(playerId).length, 1);
+
+    _fulfillNextCheckpointSeeded(0);
+    _fulfillNextCheckpointSeeded(0);
+    _process();
+    assertEq(itemNFT.balanceOf(ALICE, BRONZE_ARROW), 1);
+    assertEq(players.getPendingRandomRewards(playerId).length, 0);
   }
 
   function testNonCombatGuaranteedAndRandomRewardsAfterPartialProcessing() public {

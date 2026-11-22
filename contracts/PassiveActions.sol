@@ -21,7 +21,7 @@ import "./globals/all.sol";
 
 // Stake some items which get burnt and get something else in return for waiting a certain time. All or nothing.
 // Supports skipping a day based on random chance & random items in Passive Actions
-/// @custom:oz-upgrades-from PassiveActionsV1
+/// @custom:oz-upgrades-from PassiveActionsV2
 contract PassiveActions is
   IPassiveActions,
   UUPSUpgradeable,
@@ -34,6 +34,8 @@ contract PassiveActions is
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
   error InvalidStateReadRange();
+
+  event SetActionAvailability(uint16 indexed actionId, bool isAvailable);
 
   struct ActivePassiveInfo {
     uint16 actionId;
@@ -579,6 +581,15 @@ contract PassiveActions is
       _setAction(passiveActionInputs[i]);
     }
     emit EditPassiveActions(passiveActionInputs);
+  }
+
+  // Affects new starts only. Active players continue to use this definition until they claim or end.
+  function setActionAvailability(uint16 actionId, bool isAvailable) external onlyOwner {
+    PassiveAction storage action = _actions[actionId];
+    require(action.inputTokenId1 != NONE, ActionDoesNotExist());
+    bytes1 mask = bytes1(uint8(1 << IS_AVAILABLE_BIT));
+    action.packedData = isAvailable ? action.packedData | mask : action.packedData & ~mask;
+    emit SetActionAvailability(actionId, isAvailable);
   }
 
   function getAction(uint16 actionId) external view override returns (PassiveAction memory) {

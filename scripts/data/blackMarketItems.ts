@@ -1,5 +1,6 @@
 import {EstforConstants} from "@paintswap/estfor-definitions"
-import {parseEther} from "ethers"
+
+export const blackMarketCollection = {eventId: 1n, acceptedItemId: EstforConstants.RIFT_COIN}
 
 export type ShopItem = {
   price: bigint

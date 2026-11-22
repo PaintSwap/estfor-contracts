@@ -22,6 +22,7 @@ import {
 } from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
 import {Marketplace, Cosmetics, GlobalEvents, GlobalEvents__factory, Players__factory} from "../typechain-types"
+import {getAvatarSeedArgs} from "./data/avatars"
 import {cosmeticInfos} from "./data/cosmetics"
 import {EstforConstants} from "@paintswap/estfor-definitions"
 import {Skill} from "@paintswap/estfor-definitions/types"
@@ -159,7 +160,7 @@ async function main() {
       "function setApprovalForAll(address operator, bool approved)",
       "function setCosmeticsAddress(address cosmeticsAddress)",
       "function setApproved(address[] operators, bool approved)",
-      "function setAvatars(uint256[] avatarsIds, (string,string,string,uint8[2] )[] avatarInfos)",
+      "function setAvatars(uint256[] avatarIds, (string name,string description,string imageURI,uint8[2] startSkills)[] avatarInfos)",
       "function setCosmetics(uint16[] cosmeticIds, (uint8,uint16,uint24)[] cosmeticInfos)",
       "function setSupporterPacks(uint24[] packIds, (uint80,uint16[],uint16[],uint16,uint32,uint96)[] packs)",
       "function setSupporterPackToken(address supporterPackTokenAddress)",
@@ -247,23 +248,25 @@ async function main() {
     transactionSet.push({
       to: ethers.getAddress(PLAYER_NFT_ADDRESS),
       value: "0",
-      data: iface.encodeFunctionData("setAvatars", [
-        [9, 10009],
-        [
-          [
-            "Chimp",
-            "Chimpy is curious and quick-witted with a natural sensitivity to magic. Playful by nature but alert to danger, Chimpy thrives near sources of magic, where his latent power quietly grows.",
-            "9.jpg",
-            [Skill.ALCHEMY, Skill.FORGING],
-          ],
-          [
-            "Primordius",
-            "The magic that once stirred quietly now moves with intention. Primordius wields primal power with balance and control.",
-            "10009.jpg",
-            [Skill.ALCHEMY, Skill.FORGING],
-          ],
-        ],
-      ]),
+      data: iface.encodeFunctionData(
+        "setAvatars",
+        getAvatarSeedArgs({
+          9: {
+            name: "Chimp",
+            description:
+              "Chimpy is curious and quick-witted with a natural sensitivity to magic. Playful by nature but alert to danger, Chimpy thrives near sources of magic, where his latent power quietly grows.",
+            imageURI: "9.jpg",
+            startSkills: [Skill.ALCHEMY, Skill.FORGING],
+          },
+          10009: {
+            name: "Primordius",
+            description:
+              "The magic that once stirred quietly now moves with intention. Primordius wields primal power with balance and control.",
+            imageURI: "10009.jpg",
+            startSkills: [Skill.ALCHEMY, Skill.FORGING],
+          },
+        })
+      ),
       operation: OperationType.Call,
     })
     transactionSet.push({

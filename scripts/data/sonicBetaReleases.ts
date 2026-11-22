@@ -1,0 +1,61 @@
+import type {ManagedAdminManifest} from "../gameDataAdmin"
+
+// Reviewed Sonic beta records at block 82_977_601. Times are Unix seconds (UTC), and costs are in base units.
+export const sonicBetaReleases = {
+  deploymentId: "sonic-beta",
+  profile: "beta",
+  promotions: [
+    {
+      promotion: 6,
+      startTime: 1_787_443_200,
+      endTime: 1_789_257_600,
+      numDailyRandomItemsToPick: 0,
+      minTotalXP: 0,
+      tokenCost: 0n,
+      questPrerequisiteId: 0,
+      redeemCodeLength: 0,
+      adminOnly: false,
+      promotionTiedToUser: false,
+      promotionTiedToPlayer: true,
+      promotionMustOwnPlayer: true,
+      evolvedHeroOnly: true,
+      isMultiday: true,
+      brushCostMissedDay: 0n,
+      numDaysHitNeededForStreakBonus: 0,
+      numDaysClaimablePeriodStreakBonus: 0,
+      numRandomStreakBonusItemsToPick1: 0,
+      numRandomStreakBonusItemsToPick2: 0,
+      randomStreakBonusItemTokenIds1: [],
+      randomStreakBonusAmounts1: [],
+      randomStreakBonusItemTokenIds2: [],
+      randomStreakBonusAmounts2: [],
+      guaranteedStreakBonusItemTokenIds: [],
+      guaranteedStreakBonusAmounts: [],
+      guaranteedItemTokenIds: [65480],
+      guaranteedAmounts: [5],
+      randomItemTokenIds: [],
+      randomAmounts: [],
+    },
+  ],
+  globalEvents: [
+    {
+      eventId: 1n,
+      startTime: 1_769_126_400,
+      endTime: 1_777_248_000,
+      rewardItemTokenId: 65457,
+      rewardItemAmountPerInput: 1,
+      inputItemTokenId: 65458,
+      inputItemMaxAmount: 150_000,
+    },
+  ],
+  supporterPacks: [
+    {
+      packId: 1,
+      offeredPrice: 1n,
+      itemTokenIds: [15712, 15968, 65451],
+      itemQuantities: [1, 1, 1],
+      startTimestamp: 1_768_670_998,
+      brushToGive: 1n,
+    },
+  ],
+} as const satisfies ManagedAdminManifest

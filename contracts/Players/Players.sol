@@ -27,7 +27,7 @@ import {IActivityPointsCaller, IActivityPoints} from "../ActivityPoints/interfac
 // solhint-disable-next-line no-global-import
 import "../globals/all.sol";
 
-/// @custom:oz-upgrades-from PlayersV2
+/// @custom:oz-upgrades-from PlayersV3
 /// @custom:oz-upgrades-unsafe-allow-reachable delegatecall
 contract Players is
   UUPSUpgradeable,
@@ -615,6 +615,10 @@ contract Players is
     );
   }
 
+  function clearFullAttireBonus(Skill skill) external onlyOwner {
+    _clearFullAttireBonus(skill);
+  }
+
   function getFullAttireBonus(Skill skill) external view returns (FullAttireBonus memory) {
     return _fullAttireBonus[skill];
   }
@@ -622,10 +626,14 @@ contract Players is
   /// @inheritdoc IPlayersConfiguration
   function clearFullAttireBonuses(Skill[] calldata skills) external override onlyOwner {
     for (uint256 i; i < skills.length; ++i) {
-      require(skills[i] != Skill.NONE, InvalidSkill());
-      delete _fullAttireBonus[skills[i]];
-      emit ClearFullAttireBonus(skills[i]);
+      _clearFullAttireBonus(skills[i]);
     }
+  }
+
+  function _clearFullAttireBonus(Skill skill) private {
+    require(skill != Skill.NONE, InvalidSkill());
+    delete _fullAttireBonus[skill];
+    emit ClearFullAttireBonus(skill);
   }
 
   function setXPModifiers(address[] calldata accounts, bool isModifier) external override onlyOwner {

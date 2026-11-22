@@ -12,7 +12,7 @@ import {EstforLibrary} from "./EstforLibrary.sol";
 // solhint-disable-next-line no-global-import
 import "./globals/all.sol";
 
-/// @custom:oz-upgrades-from WorldActionsV1
+/// @custom:oz-upgrades-from WorldActionsV2
 contract WorldActions is UUPSUpgradeable, OwnableUpgradeable, IWorldActions {
   using SkillLibrary for uint8;
   using SkillLibrary for Skill;
@@ -24,6 +24,8 @@ contract WorldActions is UUPSUpgradeable, OwnableUpgradeable, IWorldActions {
   event AddActionChoices(uint16 actionId, uint16[] actionChoiceIds, ActionChoiceInput[] choices);
   event EditActionChoices(uint16 actionId, uint16[] actionChoiceIds, ActionChoiceInput[] choices);
   event RemoveActionChoices(uint16 actionId, uint16[] actionChoiceIds);
+  event SetActionAvailability(uint16 indexed actionId, bool isAvailable);
+  event SetActionChoiceAvailability(uint16 indexed actionId, uint16 indexed choiceId, bool isAvailable);
 
   error ActionIdZeroNotAllowed();
   error MinCannotBeGreaterThanMax();
@@ -120,18 +122,28 @@ contract WorldActions is UUPSUpgradeable, OwnableUpgradeable, IWorldActions {
     uint16 actionId,
     uint256 startChoiceId,
     uint256 endChoiceId
-  ) external view returns (uint16[] memory choiceIds) {
+  ) public view returns (uint16[] memory choiceIds) {
     _checkStateReadRange(startChoiceId, endChoiceId);
 
+    choiceIds = new uint16[](endChoiceId - startChoiceId);
     uint256 count;
     for (uint256 choiceId = startChoiceId; choiceId < endChoiceId; ++choiceId) {
-      if (!_actionChoices[actionId][uint16(choiceId)].skill._isSkillNone()) ++count;
+      if (!_actionChoices[actionId][uint16(choiceId)].skill._isSkillNone()) choiceIds[count++] = uint16(choiceId);
     }
+    assembly ("memory-safe") {
+      mstore(choiceIds, count)
+    }
+  }
 
-    choiceIds = new uint16[](count);
-    uint256 index;
-    for (uint256 choiceId = startChoiceId; choiceId < endChoiceId; ++choiceId) {
-      if (!_actionChoices[actionId][uint16(choiceId)].skill._isSkillNone()) choiceIds[index++] = uint16(choiceId);
+  function getActionChoiceStates(
+    uint16 actionId,
+    uint256 startChoiceId,
+    uint256 endChoiceId
+  ) external view returns (uint16[] memory choiceIds, ActionChoice[] memory choices) {
+    choiceIds = getActionChoiceIds(actionId, startChoiceId, endChoiceId);
+    choices = new ActionChoice[](choiceIds.length);
+    for (uint256 i; i < choiceIds.length; ++i) {
+      choices[i] = _actionChoices[actionId][choiceIds[i]];
     }
   }
 
@@ -318,6 +330,22 @@ contract WorldActions is UUPSUpgradeable, OwnableUpgradeable, IWorldActions {
       _setAction(actions[i]);
     }
     emit EditActions(actions);
+  }
+
+  // Affects new player queues only. Existing queues and pending rolls still need the stored definition.
+  function setActionAvailability(uint16 actionId, bool isAvailable) external onlyOwner {
+    ActionInfo storage action = _actions[actionId];
+    require(!action.skill._isSkillNone(), ActionDoesNotExist());
+    action.isAvailable = isAvailable;
+    emit SetActionAvailability(actionId, isAvailable);
+  }
+
+  function setActionChoiceAvailability(uint16 actionId, uint16 choiceId, bool isAvailable) external onlyOwner {
+    ActionChoice storage choice = _actionChoices[actionId][choiceId];
+    require(!choice.skill._isSkillNone(), ActionChoiceDoesNotExist());
+    bytes1 mask = bytes1(uint8(1 << IS_AVAILABLE_BIT));
+    choice.packedData = isAvailable ? choice.packedData | mask : choice.packedData & ~mask;
+    emit SetActionChoiceAvailability(actionId, choiceId, isAvailable);
   }
 
   function addActionChoices(

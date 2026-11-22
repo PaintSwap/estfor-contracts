@@ -1,4 +1,4 @@
-import {ethers, upgrades, artifacts} from "hardhat"
+import {ethers, upgrades} from "hardhat"
 import {initialiseSafe, sendTransactionSetToSafe, getSafeUpgradeTransaction, verifyContracts} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
 import {
@@ -17,19 +17,14 @@ import {
   PLAYERS_LIBRARY_ADDRESS,
   PVP_BATTLEGROUND_ADDRESS,
   RAIDS_ADDRESS,
+  SELECTED_DEPLOYMENT,
   SUBSIDY_SIGNERS,
   TERRITORIES_ADDRESS,
 } from "./contractAddresses"
-import {subsidyGroups} from "./data/groupSubsidyLimits"
-import {loadSelectedDeployment} from "./deploymentRegistry"
-import {ARTIFACT_CONTRACT_NAMES} from "./deploymentArtifacts"
+import {getSubsidyGroups} from "./data/groupSubsidyLimits"
 import {parseEther} from "ethers"
 
 async function main() {
-  const groups = subsidyGroups(
-    loadSelectedDeployment(),
-    (name) => new ethers.Interface(artifacts.readArtifactSync(ARTIFACT_CONTRACT_NAMES[name]).abi)
-  )
   const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
   const network = await ethers.provider.getNetwork()
   const {useSafe, apiKit, protocolKit} = await initialiseSafe(network)
@@ -144,6 +139,7 @@ async function main() {
       operation: OperationType.Call,
     })
 
+    const groups = getSubsidyGroups(SELECTED_DEPLOYMENT)
     const contractAddresses = groups.flatMap((g) => g.selectors.map((s) => ethers.getAddress(s.contract)))
     const selectors = groups.flatMap((g) => g.selectors.map((s) => s.selector))
     const groupIds = groups.flatMap((g) => g.selectors.map((s) => s.groupId))

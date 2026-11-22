@@ -7,7 +7,8 @@ import {WorldActions} from "../contracts/WorldActions.sol";
 import {EstforLibrary} from "../contracts/EstforLibrary.sol";
 import {IWorldActionsGameData} from "../contracts/interfaces/IGameData.sol";
 import {ActionInput, ActionInfo, SPAWN_MUL, RATE_MUL} from "../contracts/globals/actions.sol";
-import {ActionChoiceInput} from "../contracts/globals/players.sol";
+import {ActionChoice, ActionChoiceInput} from "../contracts/globals/players.sol";
+import {IOwnable} from "../contracts/interfaces/IOwnable.sol";
 import {Skill, CombatStats} from "../contracts/globals/misc.sol";
 import {GuaranteedReward, RandomReward, ActionRewards} from "../contracts/globals/rewards.sol";
 import {EstforTest} from "./utils/EstforTest.sol";
@@ -75,6 +76,56 @@ contract WorldActionsTest is EstforTest {
     uint256 maxLength = reader.MAX_STATE_READ_LENGTH();
     vm.expectRevert(IWorldActionsGameData.InvalidStateReadRange.selector);
     reader.getActionIds(0, maxLength + 1);
+  }
+
+  function testChoiceStatePagesIncludeRetiredChoicesAndRespectBounds() public {
+    ActionChoiceInput memory input = _choice(Skill.MAGIC, AIR_SCROLL, 7);
+    input.isFullModeOnly = true;
+    worldActions.addActionChoices(NONE, _uint16s(1), _choices(input));
+    worldActions.addActionChoices(NONE, _uint16s(1024), _choices(input));
+    worldActions.addActionChoices(NONE, _uint16s(type(uint16).max), _choices(input));
+    worldActions.addActionChoices(1, _uint16s(5), _choices(input));
+
+    ActionChoice memory expected = worldActions.getActionChoice(NONE, 1);
+    worldActions.setActionChoiceAvailability(NONE, 1, false);
+    expected.packedData = hex"80";
+    IWorldActionsGameData reader = IWorldActionsGameData(address(worldActions));
+    (uint16[] memory ids, ActionChoice[] memory states) = reader.getActionChoiceStates(NONE, 0, 1024);
+    assertEq(ids.length, 1);
+    assertEq(states.length, 1);
+    assertEq(ids[0], 1);
+    assertEq(keccak256(abi.encode(states[0])), keccak256(abi.encode(expected)));
+    (ids, states) = reader.getActionChoiceStates(NONE, 1024, 1025);
+    assertEq(ids.length, 1);
+    assertEq(ids[0], 1024);
+    assertEq(states[0].inputAmount1, 7);
+    (ids, states) = reader.getActionChoiceStates(NONE, 64512, 65536);
+    assertEq(ids.length, 1);
+    assertEq(ids[0], type(uint16).max);
+    assertEq(states.length, 1);
+    (ids, states) = reader.getActionChoiceStates(1, 0, 5);
+    assertEq(ids.length, 0);
+    assertEq(states.length, 0);
+    vm.expectRevert(IWorldActionsGameData.InvalidStateReadRange.selector);
+    reader.getActionChoiceStates(NONE, 0, 1025);
+    vm.expectRevert(IWorldActionsGameData.InvalidStateReadRange.selector);
+    reader.getActionChoiceStates(NONE, 65535, 65537);
+  }
+
+  function testOnlyOwnerCanSetAvailabilityOfExistingDefinitions() public {
+    worldActions.addActions(_actions(_combatAction(1)));
+    worldActions.addActionChoices(NONE, _uint16s(3), _choices(_choice(Skill.MAGIC, AIR_SCROLL, 1)));
+
+    vm.prank(ALICE);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    worldActions.setActionAvailability(1, true);
+    vm.prank(ALICE);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    worldActions.setActionChoiceAvailability(NONE, 3, false);
+    vm.expectRevert(WorldActions.ActionDoesNotExist.selector);
+    worldActions.setActionAvailability(2, true);
+    vm.expectRevert(WorldActions.ActionChoiceDoesNotExist.selector);
+    worldActions.setActionChoiceAvailability(NONE, 2, false);
   }
 
   function testEditToHaveLessGuaranteedAndRandomRewards() public {

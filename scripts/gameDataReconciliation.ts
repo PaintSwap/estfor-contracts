@@ -1,308 +1,260 @@
-import {Interface, JsonRpcProvider, ParamType, isError} from "ethers"
-import {loadContractInterface} from "./deploymentArtifacts"
-import type {ContractName, DeploymentRegistry} from "./deploymentRegistry"
-import type {ReconciliationOperation, ReconciliationPlanOptions} from "./reconciliation"
+import {createHash} from "crypto"
+import type {JsonRpcProvider} from "ethers"
 import {gameDataAdapters} from "./gameDataAdapters"
+import {
+  diffGameData as discoveryDiff,
+  gameDataContext as discoveryContext,
+  type GameDataDomainPlan,
+  type GameDataRecord,
+} from "./gameDataDiscovery"
+import {sonicBetaReleases} from "./data/sonicBetaReleases"
+import {itemAdapters} from "./gameDataItems"
+import {playerAdapters} from "./gameDataPlayer"
+import {actionAdapters} from "./gameDataActions"
+import {clanAdapters} from "./gameDataClan"
+import {adminAdapters, createManagedAdminAdapters, type ManagedAdminManifest} from "./gameDataAdmin"
+import {
+  canonicalValue,
+  gameDataInterface,
+  type GameDataAdapter,
+  type GameDataChange,
+  type GameDataContext,
+  type GameDataSnapshot,
+} from "./gameDataAdapter"
+import type {DeploymentRegistry} from "./deploymentRegistry"
+import type {ReconciliationOperation} from "./reconciliation"
 
-// Values at this boundary are ABI-shaped objects, normalized before entering a saved plan.
-export type GameDataValue = Record<string, any>
-export interface GameDataRecord {
-  key: string
-  value: GameDataValue
+// Release records require explicit deployment-scoped intent. Never replay historical release scripts.
+export const managedAdminManifests: readonly ManagedAdminManifest[] = [sonicBetaReleases]
+export function adaptersFor(deployment: DeploymentRegistry): GameDataAdapter[] {
+  const manifests = managedAdminManifests.filter(
+    (m) => m.profile === deployment.profile && m.deploymentId === deployment.deploymentId
+  )
+  if (manifests.length > 1) throw new Error(`Expected one admin manifest for ${deployment.deploymentId}`)
+  return [
+    ...itemAdapters,
+    ...actionAdapters,
+    ...playerAdapters,
+    ...clanAdapters,
+    ...adminAdapters,
+    ...manifests.flatMap(createManagedAdminAdapters),
+  ]
 }
-export interface GameDataCall {
-  fn: string
-  args: unknown[]
-  destructive?: boolean
+
+type SyncSnapshot = GameDataSnapshot & {discovery?: GameDataDomainPlan}
+type SyncAdapter = Omit<GameDataAdapter, "read" | "mutation"> & {
+  read(ctx: GameDataContext): Promise<SyncSnapshot>
+  mutation?: GameDataAdapter["mutation"]
 }
-export interface GameDataSnapshot {
-  records: GameDataRecord[]
-  completeness: "complete" | "legacy-attested" | "incomplete"
-  notes?: string[]
+
+// Sync uses indexed discovery rather than the diagnostic's known-key view. Never give two adapters the same writes.
+export function syncAdaptersFor(
+  provider: JsonRpcProvider,
+  deployment: DeploymentRegistry,
+  block: number
+): SyncAdapter[] {
+  const scoped = adaptersFor(deployment)
+  const indexed = gameDataAdapters(deployment).filter(
+    ({domain}) =>
+      [
+        "avatars",
+        "daily-rewards",
+        "weekly-rewards",
+        "session-subsidy-selectors",
+        "session-subsidy-limits",
+        "clan-tiers",
+        "raids",
+        "raid-combat-actions",
+        "base-pets",
+      ].includes(domain) ||
+      domain.startsWith("orderbook-token-constraints:") ||
+      domain.endsWith("-battle-skills")
+  )
+  const replaced = new Set([
+    "daily-and-weekly-rewards",
+    "orderbook-token-constraints",
+    "base-raids",
+    ...indexed.map(({domain}) => domain),
+  ])
+  const records = (rows: GameDataRecord[]) =>
+    Object.fromEntries(rows.map(({key, value}) => [key, canonicalValue(value)]))
+  const adapters: SyncAdapter[] = scoped.filter(({domain}) => !replaced.has(domain))
+  for (const adapter of indexed) {
+    const {contract} = adapter
+    const dense = adapter.domain === "raids" ? scoped.find(({domain}) => domain === "base-raids") : undefined
+    const domain = dense?.domain ?? adapter.domain
+    adapters.push({
+      contract,
+      domain,
+      scope: dense?.scope ?? "On-chain discovery",
+      mutation: dense?.mutation,
+      async read(ctx) {
+        const target = deployment.contracts[contract].address
+        const reader = discoveryContext(provider, target, block, gameDataInterface(contract))
+        if (dense && !(await reader.call("getBaseRaidSpawnIds"))[1]) return dense.read(ctx)
+        const snapshot = await adapter.read(reader)
+        const discovery = discoveryDiff(
+          {
+            ...adapter,
+            domain,
+            write(action, key, current) {
+              if (action === "remove" && ["avatars", "daily-rewards", "weekly-rewards"].includes(domain)) {
+                throw new Error("Cannot clear an avatar or reward pool used by gameplay")
+              }
+              return adapter.write(action, key, current)
+            },
+          },
+          reader,
+          target,
+          deployment.authority.address,
+          snapshot
+        )
+        return {current: records(snapshot.records), desired: records(discovery.desired), discovery}
+      },
+    })
+  }
+  return adapters
 }
-export interface GameDataContext {
-  abi: Interface
-  call(fn: string, args?: unknown[]): Promise<any>
-  value(fn: string, value: unknown): any
-  scan(fn: string, end: number, prefix?: unknown[]): Promise<string[]>
-  index(fn: string, count: bigint): Promise<string[]>
-  at(target: string, abi: Interface): GameDataContext
-}
-export interface GameDataAdapter {
+
+interface DomainReport {
   domain: string
-  contract: ContractName
-  desired(ctx: GameDataContext): GameDataRecord[]
-  read(ctx: GameDataContext): Promise<GameDataSnapshot>
-  write(action: "add" | "update" | "remove", key: string, current?: GameDataRecord): GameDataCall[]
-  notes?: string[]
-}
-export interface GameDataDomainPlan extends GameDataSnapshot {
-  domain: string
-  contract: ContractName
-  target: string
-  readStatus: "available" | "deferred-for-upgrade"
-  policy: "exact" | "additive"
-  desired: GameDataRecord[]
-  changes: {add: string[]; update: string[]; remove: string[]; noOp: string[]}
-  blockedReasons: string[]
-  operations: ReconciliationOperation[]
+  scope: string
+  status: "available" | "deferred" | "unreadable"
+  desiredHash: string | null
+  currentHash: string | null
+  changes: GameDataChange[]
   pendingKeys?: string[]
+  completeness?: GameDataDomainPlan["completeness"]
 }
 export interface GameDataPlan {
-  domains: GameDataDomainPlan[]
-  limits: {allowRemovals: boolean; maxChangedItems: number; maxRemovals: number}
-  blockedReasons: string[]
+  domains: DomainReport[]
+  limits: {maxChanges: number; maxRemovals: number; allowRemovals: boolean}
   operations: ReconciliationOperation[]
+  blockedReasons: string[]
 }
+export const DEFAULT_GAME_DATA_LIMITS = {maxChanges: 100, maxRemovals: 10, allowRemovals: false}
 
-export function gameDataJSON(value: unknown): string {
-  return JSON.stringify(value, (_key, item) => {
-    if (typeof item === "bigint") return item.toString()
-    if (item && typeof item === "object" && !Array.isArray(item)) {
-      return Object.fromEntries(
-        Object.keys(item)
-          .sort()
-          .map((key) => [key, item[key]])
-      )
-    }
-    return item
+function digest(value: unknown): string {
+  return createHash("sha256").update(canonicalValue(value)).digest("hex")
+}
+export function diffGameData({current, desired}: GameDataSnapshot): GameDataChange[] {
+  return [...new Set([...Object.keys(current), ...Object.keys(desired)])].sort().flatMap((key) => {
+    const before = current[key] ?? null
+    const after = desired[key] ?? null
+    return before === after
+      ? []
+      : [{key, before, after, action: before === null ? "add" : after === null ? "remove" : "update"}]
   })
 }
 
-// Use ABI component names and widths rather than comparing ethers Results with input objects.
-// Missing fields are zero-filled only in desired projections of packed storage structs.
-export function projectGameData(type: ParamType, value: any): any {
-  if (type.isArray()) {
-    const array = value ?? (type.arrayLength < 0 ? [] : Array(type.arrayLength).fill(undefined))
-    return Array.from(array, (entry) => projectGameData(type.arrayChildren, entry))
-  }
-  if (type.isTuple()) {
-    return Object.fromEntries(
-      type.components.map((field, i) => [
-        field.name || String(i),
-        projectGameData(field, value?.[field.name] ?? value?.[i]),
-      ])
-    )
-  }
-  if (type.type === "bool") return value ?? false
-  if (type.type === "string") return value ?? ""
-  if (type.type.startsWith("bytes")) return value ?? `0x${"00".repeat(Number(type.type.slice(5)) || 0)}`
-  if (type.type === "address") return String(value ?? `0x${"00".repeat(20)}`).toLowerCase()
-  return BigInt(value ?? 0).toString()
-}
-
-export function gameDataContext(
-  provider: Pick<JsonRpcProvider, "call">,
-  target: string,
-  blockTag: number,
-  abi: Interface
-): GameDataContext {
-  const ctx: GameDataContext = {
-    abi,
-    at: (address, iface) => gameDataContext(provider, address, blockTag, iface),
-    async call(fn, args = []) {
-      const result = await provider.call({to: target, data: abi.encodeFunctionData(fn, args), blockTag})
-      const values = abi.decodeFunctionResult(fn, result)
-      return values.length === 1 ? values[0] : values
-    },
-    value(fn, value) {
-      const outputs = abi.getFunction(fn)!.outputs
-      if (outputs.length !== 1) throw new Error(`Expected one output for ${fn}`)
-      return projectGameData(outputs[0], value)
-    },
-    async scan(fn, end, prefix = []) {
-      const ids: string[] = []
-      for (let start = 0; start < end; start += 8192) {
-        const pages = await Promise.all(
-          Array.from({length: Math.min(8, Math.ceil((end - start) / 1024))}, (_, index) => {
-            const pageStart = start + index * 1024
-            return ctx.call(fn, [...prefix, pageStart, Math.min(end, pageStart + 1024)])
-          })
-        )
-        for (const page of pages) ids.push(...page.map(String))
-      }
-      return ids
-    },
-    async index(fn, count) {
-      const ids: string[] = []
-      for (let start = 0n; start < count; start += 1024n) {
-        const end = start + 1024n < count ? start + 1024n : count
-        ids.push(...(await ctx.call(fn, [start, end])).map(String))
-      }
-      return ids
-    },
-  }
-  return ctx
-}
-
-function recordsByKey(records: GameDataRecord[]): Map<string, GameDataRecord> {
-  const map = new Map(records.map((record) => [record.key, record]))
-  if (map.size !== records.length) throw new Error("Duplicate game-data record key")
-  return map
-}
-
-export function diffGameData(
-  adapter: GameDataAdapter,
+export async function buildGameDataPlan(
   ctx: GameDataContext,
-  target: string,
-  caller: string,
-  snapshot: GameDataSnapshot,
-  upgradeDependencies: string[] = []
-): GameDataDomainPlan {
-  const desired = adapter.desired(ctx)
-  const wanted = recordsByKey(desired)
-  const current = recordsByKey(snapshot.records)
-  const changes: GameDataDomainPlan["changes"] = {add: [], update: [], remove: [], noOp: []}
-  const blockedReasons: string[] = []
-  const operations: ReconciliationOperation[] = []
-  for (const key of [...new Set([...wanted.keys(), ...current.keys()])].sort()) {
-    const before = current.get(key)
-    const after = wanted.get(key)
-    const action = !after
-      ? "remove"
-      : !before
-      ? "add"
-      : gameDataJSON(before.value) === gameDataJSON(after.value)
-      ? "noOp"
-      : "update"
-    changes[action].push(key)
-    if (action === "noOp") continue
-    // Incomplete discovery permits desired-key updates, but never automatic stale-key removal.
-    if (action === "remove" && snapshot.completeness === "incomplete") {
-      blockedReasons.push(`${adapter.domain}:${key}: removal requires complete discovery`)
+  defer: boolean,
+  limits: GameDataPlan["limits"],
+  progress?: (message: string) => void,
+  adapters: SyncAdapter[] = adaptersFor(ctx.deployment)
+): Promise<GameDataPlan> {
+  const plan: GameDataPlan = {limits, domains: [], operations: [], blockedReasons: []}
+  let changed = 0,
+    removals = 0
+  for (const adapter of adapters) {
+    const {domain, scope, contract} = adapter
+    const report: DomainReport = {
+      domain,
+      scope,
+      status: defer ? "deferred" : "available",
+      desiredHash: null,
+      currentHash: null,
+      changes: [],
+    }
+    plan.domains.push(report)
+    if (defer) continue
+    progress?.(`Reading ${domain}: ${scope}`)
+    let snapshot: SyncSnapshot
+    try {
+      snapshot = await adapter.read(ctx)
+    } catch (error) {
+      report.status = "unreadable"
+      // RPC errors can include credentials and unstable request IDs. Do not persist them in review files.
+      progress?.(`Failed to read ${domain} (${error instanceof Error ? error.name : "read error"})`)
+      plan.blockedReasons.push(`${domain}: failed to read configured state at the observation block`)
       continue
     }
-    try {
-      const calls = adapter.write(action, key, before)
-      if (!calls.length) throw new Error("No safe mutation exists")
-      for (const [index, call] of calls.entries()) {
-        const id = `game-data:${adapter.domain}:${key}:${action}:${index}`
-        operations.push({
-          id,
-          domain: adapter.domain,
-          resource: key,
-          action,
-          target,
-          caller,
-          value: "0",
-          data: ctx.abi.encodeFunctionData(call.fn, call.args),
-          destructive: action === "remove" || call.destructive === true,
-          dependencies: [...upgradeDependencies, ...(index ? [operations[operations.length - 1].id] : [])],
-          estimatedGas: null,
-          postcondition: {type: "game-data-match", domain: adapter.domain, key},
-        })
-      }
-    } catch (error) {
-      blockedReasons.push(`${adapter.domain}:${key}: ${(error as Error).message}`)
+    report.desiredHash = digest(snapshot.desired)
+    report.currentHash = digest(snapshot.current)
+    report.changes = diffGameData(snapshot)
+    changed += report.changes.length
+    removals += report.changes.filter(({action}) => action === "remove").length
+    if (snapshot.discovery) {
+      const {operations, blockedReasons, policy, completeness, notes} = snapshot.discovery
+      report.completeness = completeness
+      report.scope = `${policy}; discovery ${completeness}. ${(notes ?? []).join(" ")}`
+      plan.operations.push(...operations)
+      plan.blockedReasons.push(...blockedReasons)
+      removals += operations.filter((op) => op.destructive && op.action !== "remove").length
+      continue
     }
-  }
-  return {
-    ...snapshot,
-    domain: adapter.domain,
-    contract: adapter.contract,
-    target,
-    readStatus: "available",
-    policy: snapshot.completeness === "incomplete" ? "additive" : "exact",
-    desired,
-    changes,
-    blockedReasons,
-    operations,
-    notes: [
-      ...(adapter.notes ?? []),
-      ...(snapshot.notes ?? []),
-      ...(snapshot.completeness === "incomplete"
-        ? ["Unknown historical keys are not covered; this is not exact alignment."]
-        : []),
-      ...(snapshot.completeness === "legacy-attested"
-        ? ["Completeness relies on owner-attested external history, not an on-chain proof."]
-        : []),
-    ],
-  }
-}
-
-export async function buildGameDataPlan(
-  provider: JsonRpcProvider,
-  deployment: DeploymentRegistry,
-  blockTag: number,
-  upgrades: Array<{id: string; contractName: ContractName}>,
-  options: ReconciliationPlanOptions & {onProgress?: (message: string) => void} = {}
-): Promise<GameDataPlan> {
-  const domains: GameDataDomainPlan[] = []
-  for (const adapter of gameDataAdapters(deployment)) {
-    options.onProgress?.(`Reading game data: ${adapter.domain}`)
-    const target = deployment.contracts[adapter.contract].address
-    const ctx = gameDataContext(provider, target, blockTag, loadContractInterface(adapter.contract))
-    const dependencies = upgrades.filter((op) => op.contractName === adapter.contract).map((op) => op.id)
-    try {
-      const snapshot = await adapter.read(ctx)
-      domains.push(diffGameData(adapter, ctx, target, deployment.authority.address, snapshot, dependencies))
-    } catch (error) {
-      if (!dependencies.length || !isError(error, "CALL_EXCEPTION")) throw error
-      domains.push({
-        domain: adapter.domain,
-        contract: adapter.contract,
-        target,
-        readStatus: "deferred-for-upgrade",
-        completeness: "incomplete",
-        policy: "additive",
-        records: [],
-        desired: adapter.desired(ctx),
-        changes: {add: [], update: [], remove: [], noOp: []},
-        blockedReasons: [],
-        operations: [],
-        notes: ["Read reverted before the planned upgrade. Apply the upgrade, then replan; no alignment is claimed."],
+    if (!adapter.mutation) throw new Error(`Missing mutation adapter: ${domain}`)
+    for (const change of report.changes) {
+      const {key, action} = change
+      const call = adapter.mutation(change, ctx)
+      if (typeof call === "string") {
+        plan.blockedReasons.push(`${domain}/${key}: ${call}`)
+        continue
+      }
+      const data = gameDataInterface(contract).encodeFunctionData(call.method, call.args)
+      plan.operations.push({
+        id: `game:${domain}:${key}:${digest(change)}`,
+        domain,
+        resource: key,
+        action,
+        caller: ctx.deployment.authority.address,
+        target: ctx.deployment.contracts[contract].address,
+        value: "0",
+        data,
+        destructive: action === "remove",
+        estimatedGas: null,
+        dependencies: [],
+        postcondition: {key, expected: change.after},
       })
     }
   }
-  const limits = {
-    allowRemovals: options.allowRemovals ?? false,
-    maxChangedItems: options.maxChangedItems ?? 100,
-    maxRemovals: options.maxRemovals ?? 10,
-  }
-  const changed = domains.reduce(
-    (n, d) => n + d.changes.add.length + d.changes.update.length + d.changes.remove.length,
-    0
-  )
-  const removals = domains.reduce(
-    (n, d) =>
-      n + d.changes.remove.length + d.operations.filter((op) => op.destructive && op.action !== "remove").length,
-    0
-  )
-  const blockedReasons = domains.flatMap((domain) => domain.blockedReasons)
-  if (removals && !limits.allowRemovals) blockedReasons.push("Game-data removals require --allow-removals")
-  if (changed > limits.maxChangedItems)
-    blockedReasons.push(`Game-data changes ${changed} exceed cap ${limits.maxChangedItems}`)
+  if (removals && !limits.allowRemovals)
+    plan.blockedReasons.push(`${removals} game-data removals require --allow-removals`)
+  if (changed > limits.maxChanges)
+    plan.blockedReasons.push(`${changed} game-data changes exceed limit ${limits.maxChanges}`)
   if (removals > limits.maxRemovals)
-    blockedReasons.push(`Game-data removals ${removals} exceed cap ${limits.maxRemovals}`)
-  return JSON.parse(gameDataJSON({domains, limits, blockedReasons, operations: domains.flatMap((d) => d.operations)}))
+    plan.blockedReasons.push(`${removals} game-data removals exceed limit ${limits.maxRemovals}`)
+  return plan
 }
 
-export async function verifyGameDataPostconditions(
-  provider: JsonRpcProvider,
-  deployment: DeploymentRegistry,
-  plan: GameDataPlan
+export async function verifyGameData(
+  ctx: GameDataContext,
+  plan: GameDataPlan,
+  adapters: SyncAdapter[] = adaptersFor(ctx.deployment)
 ): Promise<number> {
-  const blockTag = Number(await provider.send("eth_blockNumber", []))
   let verified = 0
-  for (const adapter of gameDataAdapters(deployment)) {
-    const expected = plan.domains.find((d) => d.domain === adapter.domain)
-    if (!expected || expected.readStatus === "deferred-for-upgrade") continue
-    const ctx = gameDataContext(provider, expected.target, blockTag, loadContractInterface(adapter.contract))
-    const snapshot = await adapter.read(ctx)
-    const actual = recordsByKey(snapshot.records)
-    const pending = new Set(expected.pendingKeys ?? [])
-    for (const key of pending) actual.delete(key)
-    for (const record of expected.desired) {
-      if (pending.has(record.key)) continue
-      if (gameDataJSON(actual.get(record.key)?.value) !== gameDataJSON(record.value)) {
-        throw new Error(`Game-data postcondition failed: ${adapter.domain}:${record.key}`)
-      }
-      actual.delete(record.key)
+  for (const report of plan.domains) {
+    if (report.status !== "available") continue
+    const operations = plan.operations.filter((op) => op.domain === report.domain)
+    if (!operations.length && !report.completeness) continue
+    const adapter = adapters.find((a) => a.domain === report.domain)
+    if (!adapter) throw new Error(`Missing postcondition adapter: ${report.domain}`)
+    const {current, discovery} = await adapter.read(ctx)
+    if (report.completeness !== discovery?.completeness) throw new Error(`Discovery changed for ${report.domain}`)
+    // Undo the simulated writes in the observation, then compare the whole scoped set. This also verifies
+    // a partial remainder without assuming that pending Safe calls have already executed.
+    const byKey = new Map(report.changes.map((c) => [c.key, c]))
+    for (const key of new Set(operations.map(({resource}) => resource))) {
+      const change = byKey.get(key)!
+      if ((current[key] ?? null) !== change.after)
+        throw new Error(`Game-data postcondition failed: ${report.domain}/${key}`)
+      if (change.before === null) delete current[key]
+      else current[key] = change.before
       verified++
     }
-    if (expected.policy === "exact" && (actual.size || snapshot.completeness === "incomplete")) {
-      throw new Error(`Game-data exact postcondition failed: ${adapter.domain}`)
-    }
+    if (digest(current) !== report.currentHash)
+      throw new Error(`Unexpected change to ${report.domain} outside the reviewed records`)
   }
   return verified
 }

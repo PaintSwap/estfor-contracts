@@ -16,14 +16,40 @@ The command loads `.env` before it reads configuration.
 | `--apply --plan <path>` | Validate a reviewed plan, deploy required code, and submit Safe proposals.                                                                                |
 | `--resume <run-id>`     | Read journals, verify completed infrastructure, promote eligible registry addresses, write a remainder plan, and report whether managed state is aligned. |
 
-Use `--allow-removals` to permit planned removals. Limit options reject plans that contain too many changes or too much value change.
+## Game-data workflow
 
-## Game data
+1. Plan and review `plan.md`, the hashed `plan.json`, and the simulated Safe calls. The plan covers [28 default game-data adapters and the separate Shop catalog](./game-data-readiness.md). On `sonic-beta` it also compares promotion `6`, global event `1`, and supporter pack `1` against the [beta release manifest](../scripts/data/sonicBetaReleases.ts). Other deployments need their own [release manifest](./game-data-admin.md) to manage release records.
+2. Apply the reviewed plan with `--apply --plan <path>`. Apply rebuilds and simulates against current chain state before submitting proposals. A failed game-data read or unsupported change blocks apply.
+3. Review, approve, and execute the proposals in the Safe. Simulation does not reserve state or check all in-flight player work. Recheck affected live state and pending work before approval and execution. If the calls are stale, coordinate with Safe signers to ensure the old proposal cannot execute before proceeding with a replacement. Replanning or editing repository data does not cancel a proposal.
+4. Run `--resume <run-id>` after execution. It rebuilds from current chain state, tracks pending proposals, and writes a remainder plan when work remains. Review and apply the remainder JSON, then execute and resume again. Do not resubmit pending operations from a fresh plan.
 
-Plans use schema version 5. Create a new plan instead of applying or resuming a schema-4 plan.
+The planner handles infrastructure first. While upgrade candidates, upgrade operations, or upgrade blockers remain, it defers all game-data adapters, including opted-in release adapters. Deferred domains have not been checked. After the infrastructure proposals execute, resume can verify and promote eligible addresses, then surface the game-data work in the remainder. The Shop catalog still uses its own read path: it defers its read when the plan upgrades a Shop implementation that lacks `getShopItemStates`. Otherwise it can plan catalog changes in the same phase, with a dependency on the Shop upgrade when one is planned.
+
+Shop reads all 65,536 token IDs at one observation block to discover stale entries, not just IDs in the desired catalog. The reader issues eight 1,024-ID pages at a time and keeps the results in ID order. On a cold remote-state Anvil fork, each previously unseen ID can still require two upstream `eth_getStorageAt` calls. Batching the getter calls does not batch these storage misses. Use a state-local archive RPC for ordinary pinned planning when the deployed getter is available. Post-upgrade and post-write verification must read the changed fork, not the original chain.
+
+### Inspect selected domains on an upgraded fork
+
+Set `RPC_URL` to the fork that executed the upgrades, not its upstream RPC. Use the local block number after execution. No signer is needed. For example, with `POST_UPGRADE_BLOCK` set to that number and a new output directory:
+
+```sh
+pnpm deployment:game-data-diff --deployment sonic-beta \
+  --domains avatars,clan-tiers,promotions,global-events,supporter-packs \
+  --block "$POST_UPGRADE_BLOCK" --output runs/beta-five-domains
+```
+
+The diagnostic writes one JSON file per selected domain. It checks the pinned block hash after each read. Check `summary.json` for `complete` before relying on the whole run. `partial` means a domain could not be read or compared. A missing summary means the run did not finish. Discard results from an `invalidated` run. Use a new directory when retrying.
+
+`available` compares the adapter's scoped records against repository intent. Without a matching release manifest, `observed-only` lists current configurations and makes no claim about alignment. The fallback checks promotion IDs 1–11, repo-known global event ID 1, and repo-known supporter pack ID 1; it does not discover other event or pack IDs. The diagnostic does not scan the Shop catalog, simulate writes, or produce an applyable plan.
+
+### Limits and plan versions
+
+The game-data defaults are `--max-game-data-changes 100` and `--max-game-data-removals 10`. Use space-separated CLI values. These limits count scoped record differences, including blocked differences, not Safe batches. Shop has separate change, removal, and aggregate price-change limits. Use `--allow-removals` to permit supported removals in either planner; it does not bypass adapter restrictions. Apply and resume use the reviewed limits, so generate and review a new plan if you need to change them.
+
+Current plans use schema 6. The game-data format differs from earlier plans. Finish in-flight runs with the checkout that produced the plan. Preserve its review files and journals. Generate a new plan from current chain state. Do not edit the schema number.
+
 Game-data changes are included in the source-data hash, Safe calls and fork postcondition checks.
 The report lists each domain's read status, discovery completeness, policy and changes.
-See [game-data readiness](./game-data-readiness.md#current-implementation-2026-09-26) for coverage and remaining limits.
+See [game-data readiness](./game-data-readiness.md) for coverage and remaining limits.
 
 - `--max-game-data-changes <count>` defaults to 100 grouped resources.
 - `--max-game-data-removals <count>` defaults to 10 removals or destructive replacement calls.
@@ -60,7 +86,7 @@ Apply rebuilds the simulation from current chain state and filters out candidate
 
 The funding quote is conservative but does not guarantee actual fees or later chain state. Do not use the proposer for other transactions concurrently or between planning and apply. Safe proposal submission is off-chain and does not charge the proposer; the funding check excludes Safe execution gas and overhead.
 
-Live fee and balance reads are not hashed into the immutable review plan. An older plan without gas fields can replay unchanged; apply gets fresh candidate gas estimates from its current-state simulation, with no schema bump.
+Live fee and balance reads are not hashed into the immutable review plan. Apply gets fresh candidate gas estimates from its current-state simulation.
 
 ## Replacing linked libraries
 
@@ -83,8 +109,13 @@ matching deployed runtime. It also verifies the active UUPS or beacon implementa
 current block. Resume then builds an independent current plan from a proposed registry with verified library and Players
 delegate addresses and no reusable candidate hints. It requires infrastructure alignment before persisting the registry.
 Only library and Players delegate addresses are promoted; proxy and beacon addresses are never used as registry
-replacements. A Shop difference may remain in the remainder plan; resume writes that plan and retains the existing final
-nonaligned error when Shop changes are still required.
+replacements. Shop and other game-data differences can remain after registry promotion. Review the remainder before proceeding.
+
+## Bank and Bridge identity
+
+`BankFactory` embeds the creation code for its child `BeaconProxy`. Because it uses `CREATE2`, even the child's compiler metadata affects the address of a future bank. Reconciliation uses the canonical `BankFactory` artifact, which has no library links, for review, simulation, broadcast, and verification. Do not reuse a plan or candidate journal produced with a different creation hash. Existing clan banks keep their addresses; look them up with `getBankAddress(clanId)`. Off-chain predictions for new banks must use the child creation code from the active factory build.
+
+For Sonic live and beta, the declared LayerZero endpoint is `0x6F475642a6e85809B1c36Fa62763669b1b48DD5B`. Inventory and candidate verification compare every compiler-identified `endpoint` and UUPS `__self` immutable against the declared endpoint and the actual implementation address, respectively. An unrecognized immutable layout blocks planning. A Bridge upgrade also checks the current proxy endpoint at the observation block. A mismatch blocks the upgrade instead of silently migrating the endpoint.
 
 ## Reinitializers
 
@@ -113,7 +144,8 @@ reinitializer versions, changes only the eligible address fields, and preserves 
 | `deploymentArtifacts.ts`             | Compare deployed bytecode with Foundry artifacts.                               |
 | `deploymentSimulation.ts`            | Execute the complete plan on a pinned Anvil fork.                               |
 | `deploymentWiring.ts`                | Check required contract links and roles.                                        |
-| `shopReconciliation.ts`              | Compare and encode managed Shop data.                                           |
+| `shopReconciliation.ts`              | Compare and encode the Shop catalog.                                            |
+| `gameDataReconciliation.ts`          | Register game-data scopes, compare records, and verify simulated writes.        |
 | `upgradeReconciliation.ts`           | Validate and prepare implementation and library candidates.                     |
 | `safeReconciliation.ts`              | Build, submit, and inspect Safe proposal batches.                               |
 | `deploymentPromotion.ts`             | Verify and atomically persist library and Players delegate registry promotions. |
@@ -158,20 +190,18 @@ it with the run: repeated resume is idempotent, and historical reviewed plans ca
 original review artifacts. Proxy and beacon addresses are never promoted. A fresh plan after verified resume reads the
 promoted addresses and does not redeploy unchanged libraries.
 
-A non-empty remainder, pending operation, candidate, or alignment error means the deployment is not aligned; resume reports
-that state instead of claiming completion. When all reviewed proposals have executed, an empty remainder plan with no
-errors, pending operations, or candidates is the final verification record; a remaining Shop difference therefore keeps the
-deployment nonaligned and resume reports the existing final nonaligned error. No duplicate final plan is written.
+When all reviewed proposals have executed, resume reports a final nonalignment error if managed changes, pending
+operations, candidates, or errors remain. This includes Shop and game-data differences. Review the written remainder even
+when resume exits with this error. An empty, error-free remainder with no pending operations or candidates is the final
+verification record for the managed scopes. No duplicate final plan is written.
 
 Candidate journals record the block before each Foundry broadcast. If apply is interrupted after broadcast, the next run
 uses historical deployer nonces to locate the transaction's block, then verifies its nonce, creation-code hash, receipt, and
 deployed address. This logarithmic lookup also identifies failed deployment transactions. Existing code alone is not
 accepted as evidence of a reviewed deployment.
 
-Current Safe journals are bound to their immutable plan and derived batch. For runs created by older versions that overwrote
-those plan files, resume accepts the old `safe-proposal-<batch>.json` and `safe-proposal-<plan-hash>-<batch>.json` names. It
-checks the filename against the journal and re-derives the Safe transaction hash from the recorded calls and nonce before it
-reads execution status.
+Safe journals are bound to their immutable plan and derived batch. Legacy journal filename handling does not make older
+plan schemas compatible.
 
 Normal Foundry output stays in `out/` and `cache-foundry/`. Reconciliation keeps its one address-linked candidate build
 under `cache-foundry/reconciliation/`; it does not use `.deployments/`, which belongs to fresh deployment workflows.
@@ -180,6 +210,4 @@ earlier versions of this command. They can be removed when no older reconciliati
 
 The command can also update `onchainVersion` values in `deployments/<chain-id>/<deployment-id>.json` before writing a plan.
 
-An apply is not complete until the Safe executes all proposals and resume produces a current remainder plan with no managed
-operations, candidates, pending operations, or errors. Registry promotion is part of that verified resume finalization; it
-does not bypass Safe execution or make remaining Shop work aligned.
+Registry promotion does not bypass Safe execution or verify remaining game-data work.

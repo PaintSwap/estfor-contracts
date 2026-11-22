@@ -95,18 +95,24 @@ async function readRecords(
 ): Promise<ShopRecord[]> {
   const records: ShopRecord[] = []
   const pageSize = 1024
-  for (let startTokenId = 0; startTokenId < 65_536; startTokenId += pageSize) {
-    if (startTokenId % (pageSize * 8) === 0) {
-      onProgress?.(`Reading shop token IDs ${startTokenId}-${startTokenId + pageSize * 8 - 1}`)
-    }
-    const result = await provider.call({
-      to: address,
-      data: shopInterface.encodeFunctionData("getShopItemStates", [startTokenId, startTokenId + pageSize]),
-      blockTag,
-    })
-    const states = shopInterface.decodeFunctionResult("getShopItemStates", result)[0]
-    for (const state of states) {
-      records.push({tokenId: Number(state.tokenId), price: state.price.toString(), unsellable: state.unsellable})
+  const pagesPerBatch = 8
+  for (let first = 0; first < 65_536; first += pagesPerBatch * pageSize) {
+    const starts = Array.from({length: pagesPerBatch}, (_, i) => first + i * pageSize)
+    onProgress?.(`Reading shop token IDs ${first}-${first + pagesPerBatch * pageSize - 1}`)
+    const results = await Promise.all(
+      starts.map((start) =>
+        provider.call({
+          to: address,
+          data: shopInterface.encodeFunctionData("getShopItemStates", [start, start + pageSize]),
+          blockTag,
+        })
+      )
+    )
+    for (const result of results) {
+      const states = shopInterface.decodeFunctionResult("getShopItemStates", result)[0]
+      for (const state of states) {
+        records.push({tokenId: Number(state.tokenId), price: state.price.toString(), unsellable: state.unsellable})
+      }
     }
   }
   return records

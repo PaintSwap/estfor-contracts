@@ -5,14 +5,14 @@ import {ActivityType} from "../ActivityPoints/interfaces/IActivityPoints.sol";
 import {GlobalEventInfo} from "../globals/events.sol";
 import {Equipment, Skill} from "../globals/misc.sol";
 import {BasePetMetadata} from "../globals/pets.sol";
-import {AvatarInfo, CosmeticInfo} from "../globals/players.sol";
+import {ActionChoice, AvatarInfo, CosmeticInfo} from "../globals/players.sol";
 import {ActionRewards, InstantVRFRandomReward, XPThresholdReward} from "../globals/rewards.sol";
 import {IInstantActions} from "./IInstantActions.sol";
 import {IPlayersBase} from "./IPlayersBase.sol";
 import {IQuests} from "./IQuests.sol";
 import {IRaids} from "./IRaids.sol";
 
-// Narrow read interfaces used by deployment reconciliation and tests. They keep callers from importing
+// Narrow interfaces used by deployment reconciliation and tests. They keep callers from importing
 // implementation contracts, including contracts that Foundry compiles in the via-ir profile.
 
 interface IItemNFTGameData {
@@ -43,6 +43,13 @@ interface IWorldActionsGameData {
     uint256 startChoiceId,
     uint256 endChoiceId
   ) external view returns (uint16[] memory);
+  function getActionChoiceStates(
+    uint16 actionId,
+    uint256 startChoiceId,
+    uint256 endChoiceId
+  ) external view returns (uint16[] memory choiceIds, ActionChoice[] memory choices);
+  function setActionAvailability(uint16 actionId, bool isAvailable) external;
+  function setActionChoiceAvailability(uint16 actionId, uint16 choiceId, bool isAvailable) external;
 }
 
 interface IInstantActionsGameData {
@@ -82,6 +89,7 @@ interface IPassiveActionsGameData {
   function MAX_STATE_READ_LENGTH() external view returns (uint256);
   function getActionRewards(uint16 actionId) external view returns (ActionRewards memory);
   function getActionIds(uint256 startActionId, uint256 endActionId) external view returns (uint16[] memory);
+  function setActionAvailability(uint16 actionId, bool isAvailable) external;
 }
 
 interface IPetNFTGameData {
@@ -113,8 +121,11 @@ interface IDailyRewardsSchedulerGameData {
 }
 
 interface IPlayersGameData {
+  event ClearFullAttireBonus(Skill skill);
+
   function getXPThresholdRewards() external view returns (XPThresholdReward[] memory);
   function getFullAttireBonus(Skill skill) external view returns (IPlayersBase.FullAttireBonus memory);
+  function clearFullAttireBonus(Skill skill) external;
 }
 
 interface IClansGameData {
@@ -145,6 +156,33 @@ interface ILockedBankVaultsGameData {
 
 interface IGlobalEventsGameData {
   function getGlobalEvent(uint256 eventId) external view returns (GlobalEventInfo memory);
+}
+
+interface IShopGameData {
+  struct SupporterPackConfig {
+    uint80 price;
+    uint16[] itemTokenIds;
+    uint16[] itemQuantities;
+    uint32 startTimestamp;
+    uint96 brushToGive;
+  }
+
+  struct SupporterPackOfferConfig {
+    uint80 offeredPrice;
+    uint16[] itemTokenIds;
+    uint16[] itemQuantities;
+    uint32 startTimestamp;
+    uint96 brushToGive;
+  }
+
+  function getSupporterPackConfig(uint24 packId) external view returns (SupporterPackConfig memory config);
+  function getSupporterPackOfferConfig(
+    uint24 packId
+  ) external view returns (bool configured, SupporterPackOfferConfig memory config);
+  function getSupporterPackIds(uint256 start, uint256 end) external view returns (uint24[] memory ids);
+  function setSupporterPackConfig(uint24 packId, SupporterPackConfig calldata config) external;
+  function removeSupporterPack(uint24 packId) external;
+  function setSupporterPackOffer(uint24 packId, uint80 offeredPrice, bytes32 expectedConfigHash) external;
 }
 
 interface IBlackMarketTraderGameData {

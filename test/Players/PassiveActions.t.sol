@@ -565,14 +565,41 @@ contract PassiveActionsTest is FullGameStack {
     _add(input);
     _mintAndStart(POISON, 1, 1, 0);
     vm.warp(block.timestamp + 1 days);
-    input.info.isAvailable = false;
-    passiveActions.editActions(_inputs(input));
+    IPassiveActionsGameData(address(passiveActions)).setActionAvailability(input.actionId, false);
     vm.prank(ALICE);
     vm.expectRevert(IPassiveActions.ActionNotAvailable.selector);
     passiveActions.startAction(playerId, 1, 0);
     vm.prank(ALICE);
     passiveActions.claim(playerId);
     assertEq(itemNFT.balanceOf(ALICE, MAGICAL_LOG), 10);
+  }
+
+  function testRetiredPassiveActionPaysPendingRandomAndGuaranteedRewards() public {
+    IPassiveActions.PassiveActionInput memory input = _randomInput(1, 2, 1, OAK_LOG, 10);
+    _add(input);
+    _fulfill();
+    _mintAndStart(POISON, 2, input.actionId, 0);
+    IPassiveActionsGameData ownerActions = IPassiveActionsGameData(address(passiveActions));
+    vm.prank(ALICE);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    ownerActions.setActionAvailability(input.actionId, false);
+    vm.expectRevert(IPassiveActions.ActionDoesNotExist.selector);
+    ownerActions.setActionAvailability(2, false);
+    ownerActions.setActionAvailability(input.actionId, false);
+
+    assertFalse(passiveActions.pendingPassiveActionState(playerId).isReady);
+    vm.warp(block.timestamp + 2 days);
+    _fulfill();
+    _fulfill();
+    assertTrue(passiveActions.pendingPassiveActionState(playerId).isReady);
+    vm.prank(ALICE);
+    passiveActions.claim(playerId);
+    assertEq(itemNFT.balanceOf(ALICE, OAK_LOG), 10);
+    assertEq(itemNFT.balanceOf(ALICE, BRONZE_ARROW), 2);
+
+    vm.expectRevert(IPassiveActions.ActionNotAvailable.selector);
+    _start(input.actionId, 0);
+    assertEq(itemNFT.balanceOf(ALICE, POISON), 1);
   }
 
   function _input() private pure returns (IPassiveActions.PassiveActionInput memory input) {

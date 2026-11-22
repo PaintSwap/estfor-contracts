@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {FullGameStack} from "../utils/FullGameStack.sol";
 import {IPlayersGameData} from "../../contracts/interfaces/IGameData.sol";
+import {IOwnable} from "../../contracts/interfaces/IOwnable.sol";
+import {IPlayersConfiguration} from "../../contracts/interfaces/IPlayersConfiguration.sol";
 import {IPlayersBase as PlayersBase} from "../../contracts/interfaces/IPlayersBase.sol";
 import {Skill, Attire, CombatStyle, BoostType, Equipment} from "../../contracts/globals/misc.sol";
 import {ActionInput, ActionInfo, ActionQueueStrategy, QueuedActionInput, GUAR_MUL, RATE_MUL} from "../../contracts/globals/actions.sol";
@@ -140,6 +142,58 @@ contract NonCombatTest is FullGameStack {
     assertEq(bonus.itemTokenIds[4], NATURE_BOOTS);
   }
 
+  function testOwnerClearsOnlyTheSelectedFullAttireBonus() public {
+    _addFullAttireItems(NATURE_MASK, NATURE_BODY, NATURE_BRACERS, NATURE_TROUSERS, NATURE_BOOTS);
+    _addFullAttireBonus(
+      Skill.WOODCUTTING,
+      NATURE_MASK,
+      NATURE_BODY,
+      NATURE_BRACERS,
+      NATURE_TROUSERS,
+      NATURE_BOOTS,
+      3,
+      4
+    );
+    _addFullAttireBonus(Skill.MINING, NATURE_MASK, NATURE_BODY, NATURE_BRACERS, NATURE_TROUSERS, NATURE_BOOTS, 5, 6);
+
+    IPlayersGameData gameData = IPlayersGameData(address(players));
+    bytes32 miningBonus = keccak256(abi.encode(gameData.getFullAttireBonus(Skill.MINING)));
+    vm.expectEmit(address(players));
+    emit IPlayersConfiguration.ClearFullAttireBonus(Skill.WOODCUTTING);
+    gameData.clearFullAttireBonus(Skill.WOODCUTTING);
+
+    PlayersBase.FullAttireBonus memory cleared = gameData.getFullAttireBonus(Skill.WOODCUTTING);
+    assertEq(cleared.bonusXPPercent, 0);
+    assertEq(cleared.bonusRewardsPercent, 0);
+    for (uint256 i; i < cleared.itemTokenIds.length; ++i) {
+      assertEq(cleared.itemTokenIds[i], 0);
+    }
+    assertEq(keccak256(abi.encode(gameData.getFullAttireBonus(Skill.MINING))), miningBonus);
+
+    _addFullAttireBonus(
+      Skill.WOODCUTTING,
+      NATURE_MASK,
+      NATURE_BODY,
+      NATURE_BRACERS,
+      NATURE_TROUSERS,
+      NATURE_BOOTS,
+      7,
+      8
+    );
+    assertEq(gameData.getFullAttireBonus(Skill.WOODCUTTING).bonusXPPercent, 7);
+  }
+
+  function testCannotClearFullAttireBonusForNone() public {
+    vm.expectRevert(PlayersBase.InvalidSkill.selector);
+    IPlayersGameData(address(players)).clearFullAttireBonus(Skill.NONE);
+  }
+
+  function testNonOwnerCannotClearFullAttireBonus() public {
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    vm.prank(ALICE);
+    IPlayersGameData(address(players)).clearFullAttireBonus(Skill.WOODCUTTING);
+  }
+
   function testMultipleGuaranteedRewardsShouldBeAllowed() public {
     uint16 rate = uint16(100 * GUAR_MUL);
     ActionInput memory action;
@@ -172,6 +226,22 @@ contract NonCombatTest is FullGameStack {
 
     assertEq(players.getPlayerXP(playerId, Skill.FIREMAKING), queuedAction.timespan / (rate / (mintAmount * RATE_MUL)));
     assertEq(itemNFT.balanceOf(ALICE, LOG), 0);
+  }
+
+  function testRetiredChoicePreservesQueuedRecipe() public {
+    (QueuedActionInput memory queuedAction, uint256 rate) = _setupCooking(100, 1);
+    _start(_actions(queuedAction), ActionQueueStrategy.OVERWRITE);
+
+    worldActions.setActionChoiceAvailability(queuedAction.actionId, queuedAction.choiceId, false);
+    vm.expectRevert(PlayersBase.ActionChoiceNotAvailable.selector);
+    _start(_actions(queuedAction), ActionQueueStrategy.OVERWRITE);
+
+    vm.warp(block.timestamp + queuedAction.timespan);
+    _process();
+    uint256 cooked = (queuedAction.timespan * rate) / (3600 * RATE_MUL);
+    assertEq(itemNFT.balanceOf(ALICE, RAW_MINNUS), 1000 - cooked);
+    assertEq(itemNFT.balanceOf(ALICE, COOKED_MINNUS), cooked);
+    assertEq(players.getPlayerXP(playerId, Skill.COOKING), queuedAction.timespan);
   }
 
   function testMultiSkillAppendingWoodcuttingAndFiremaking() public {

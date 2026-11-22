@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IOwnable} from "../contracts/interfaces/IOwnable.sol";
+import {IShopGameData} from "../contracts/interfaces/IGameData.sol";
 import {IERC20Errors} from "@openzeppelin/contracts/interfaces/draft-IERC6093.sol";
 import {EstforTest} from "./utils/EstforTest.sol";
 import {Shop} from "../contracts/Shop.sol";
@@ -542,6 +543,112 @@ contract ShopTest is EstforTest {
     vm.expectEmit(false, false, false, true, address(shop));
     emit Shop.SetSupporterPacks(ids, packs);
     shop.setSupporterPacks(ids, packs);
+  }
+
+  function testSupporterPackOfferRepricingAndDisablePreserveRemainingInventory() public {
+    _setPack(_pack(2, uint32(block.timestamp)));
+    (bool configured, Shop.SupporterPackOfferConfig memory config) = shop.getSupporterPackOfferConfig(1);
+    assertTrue(configured);
+    assertEq(config.offeredPrice, 3);
+    assertEq(config.itemTokenIds[0], BRONZE_SHIELD);
+    assertEq(config.itemQuantities[1], 2);
+    assertEq(config.startTimestamp, block.timestamp);
+    assertEq(config.brushToGive, 2 ether);
+    bytes32 originalHash = keccak256(abi.encode(config));
+
+    vm.startPrank(BOB);
+    usdc.approve(address(shop), 20);
+    shop.buySupporterPack(1, BOB, 1);
+    vm.stopPrank();
+
+    // Use the hash from before the purchase. Inventory must not affect it.
+    vm.expectEmit(true, false, false, true, address(shop));
+    emit Shop.SetSupporterPackOffer(1, 5);
+    shop.setSupporterPackOffer(1, 5, originalHash);
+    config.offeredPrice = 5;
+    (, Shop.SupporterPackOfferConfig memory repriced) = shop.getSupporterPackOfferConfig(1);
+    assertEq(abi.encode(repriced), abi.encode(config));
+    shop.setSupporterPackOffer(1, 0, keccak256(abi.encode(config)));
+    (configured, config) = shop.getSupporterPackOfferConfig(1);
+    assertTrue(configured);
+    assertEq(config.offeredPrice, 0);
+    assertEq(config.itemTokenIds[0], BRONZE_SHIELD);
+    assertEq(shop.getSupporterPackConfig(1).itemTokenIds.length, 0);
+    vm.prank(BOB);
+    vm.expectRevert(Shop.ShopItemDoesNotExist.selector);
+    shop.buySupporterPack(1, BOB, 1);
+
+    shop.setSupporterPackOffer(1, 7, keccak256(abi.encode(config)));
+    vm.startPrank(BOB);
+    vm.expectRevert(abi.encodeWithSelector(Shop.SupporterPackInsufficientRemaining.selector, 2, 1));
+    shop.buySupporterPack(1, BOB, 2);
+    shop.buySupporterPack(1, BOB, 1);
+    vm.expectRevert(abi.encodeWithSelector(Shop.SupporterPackInsufficientRemaining.selector, 1, 0));
+    shop.buySupporterPack(1, BOB, 1);
+    vm.stopPrank();
+    assertEq(usdc.balanceOf(DEV), 10);
+  }
+
+  function testSupporterPackOfferRejectsNonOwnerAndStaleConfiguration() public {
+    Shop.SupporterPack memory pack = _pack(1, uint32(block.timestamp));
+    _setPack(pack);
+    (, Shop.SupporterPackOfferConfig memory config) = shop.getSupporterPackOfferConfig(1);
+    bytes32 reviewedHash = keccak256(abi.encode(config));
+
+    vm.prank(BOB);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, BOB));
+    shop.setSupporterPackOffer(1, 5, reviewedHash);
+
+    ++pack.startTimestamp;
+    _setPack(pack);
+    vm.expectRevert(Shop.SupporterPackConfigurationChanged.selector);
+    shop.setSupporterPackOffer(1, 5, reviewedHash);
+  }
+
+  function testSupporterPackOfferRejectsEmptyAndErasedIds() public {
+    Shop.SupporterPack memory pack = Shop.SupporterPack(3, new uint16[](0), new uint16[](0), 0, 0, 0);
+    _setPack(pack);
+    (, Shop.SupporterPackOfferConfig memory config) = shop.getSupporterPackOfferConfig(1);
+    shop.setSupporterPackOffer(1, 0, keccak256(abi.encode(config)));
+    (bool configured, Shop.SupporterPackOfferConfig memory disabled) = shop.getSupporterPackOfferConfig(1);
+    assertTrue(configured);
+    assertEq(disabled.offeredPrice, 0);
+
+    // The legacy full-record setter could already have erased this pack before the upgrade.
+    pack.price = 0;
+    _setPack(pack);
+    (configured, config) = shop.getSupporterPackOfferConfig(1);
+    assertFalse(configured);
+    (bool unknown, Shop.SupporterPackOfferConfig memory absent) = shop.getSupporterPackOfferConfig(2);
+    assertFalse(unknown);
+    assertEq(abi.encode(config), abi.encode(absent));
+    vm.expectRevert(Shop.SupporterPackNotConfigured.selector);
+    shop.setSupporterPackOffer(1, 5, keccak256(abi.encode(config)));
+    vm.expectRevert(Shop.SupporterPackNotConfigured.selector);
+    shop.setSupporterPackOffer(2, 5, keccak256(abi.encode(absent)));
+  }
+
+  function testRemovedSupporterPackRemainsKnownToOfferAPIWithoutRestocking() public {
+    _setPack(Shop.SupporterPack(3, new uint16[](0), new uint16[](0), 0, 0, 0));
+    IShopGameData gameData = IShopGameData(address(shop));
+    (, IShopGameData.SupporterPackOfferConfig memory config) = gameData.getSupporterPackOfferConfig(1);
+    bytes32 activeHash = keccak256(abi.encode(config));
+
+    gameData.removeSupporterPack(1);
+    assertEq(gameData.getSupporterPackIds(1, 2).length, 0);
+    assertEq(gameData.getSupporterPackConfig(1).price, 0);
+    (bool configured, IShopGameData.SupporterPackOfferConfig memory disabled) = gameData.getSupporterPackOfferConfig(1);
+    assertTrue(configured);
+    assertEq(disabled.offeredPrice, 0);
+    vm.expectRevert(Shop.SupporterPackConfigurationChanged.selector);
+    gameData.setSupporterPackOffer(1, 5, activeHash);
+
+    gameData.setSupporterPackOffer(1, 5, keccak256(abi.encode(disabled)));
+    assertEq(gameData.getSupporterPackConfig(1).price, 5);
+    assertEq(gameData.getSupporterPackIds(1, 2)[0], 1);
+    vm.prank(BOB);
+    vm.expectRevert(abi.encodeWithSelector(Shop.SupporterPackInsufficientRemaining.selector, 1, 0));
+    shop.buySupporterPack(1, BOB, 1);
   }
 
   function testCanBuySupporterPack() public {

@@ -22,13 +22,21 @@ import {BattleResultEnum} from "./globals/clans.sol";
 
 import {EstforLibrary} from "./EstforLibrary.sol";
 import {PlayersLibrary} from "./Players/PlayersLibrary.sol";
+import {BattleSkillLibrary} from "./libraries/BattleSkillLibrary.sol";
 
 // For battling a single player vs player
-/// @custom:oz-upgrades-from PVPBattlegroundV2
+/// @custom:oz-upgrades-from PVPBattlegroundV3
 contract PVPBattleground is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgradeable, IPVPBattleground {
   using SafeCast for uint256;
 
+  event ReplaceComparableSkills(Skill[] skills, uint8 numSkillsToCompare);
+
+  error ZeroSkillsToCompare();
+
   uint256 private constant NUM_WORDS = 3;
+  uint8 private constant DEFAULT_NUM_SKILLS_TO_COMPARE = 8;
+  // Each player's 256-bit random word supplies 16 bits per skill comparison.
+  uint8 private constant MAX_NUM_SKILLS_TO_COMPARE = 16;
   address private constant DAO_MULTISIG_ADDRESS = 0xC7073F6317813C3EDB09FA2d19A6cA259A9d4aD9;
 
   IPlayers private _players;
@@ -94,7 +102,7 @@ contract PVPBattleground is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFCon
 
     setAttackCooldown(pvpAttackingCooldown);
     setExpectedGasLimitFulfill(1_000_000);
-    setComparableSkills(comparableSkills, 8);
+    replaceComparableSkills(comparableSkills, DEFAULT_NUM_SKILLS_TO_COMPARE);
   }
 
   function initializeV3(address paintswapVRFConsumer) external override reinitializer(3) {
@@ -310,18 +318,6 @@ contract PVPBattleground is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFCon
     return _numSkillsToCompare;
   }
 
-  /// @notice Replaces the pool. Each comparison consumes 16 bits of a random word.
-  function replaceComparableSkills(Skill[] calldata skills, uint8 numSkillsToCompare) external onlyOwner {
-    require(numSkillsToCompare != 0 && numSkillsToCompare <= 16, TooManySkillsToCompare());
-    for (uint256 i; i < skills.length; ++i) {
-      for (uint256 j; j < i; ++j) {
-        require(skills[i] != skills[j], InvalidSkill(skills[i]));
-      }
-    }
-    delete _comparableSkills;
-    setComparableSkills(skills, numSkillsToCompare);
-  }
-
   function setComparableSkills(Skill[] calldata skills, uint8 numSkillsToCompare) public override onlyOwner {
     require(numSkillsToCompare <= skills.length, TooManySkillsToCompare());
     for (uint256 i = 0; i < skills.length; ++i) {
@@ -331,6 +327,20 @@ contract PVPBattleground is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFCon
     }
 
     _numSkillsToCompare = numSkillsToCompare;
+    emit SetComparableSkills(skills, numSkillsToCompare);
+  }
+
+  /// @notice Replaces the pool and the comparison count.
+  function replaceComparableSkills(Skill[] calldata skills, uint8 numSkillsToCompare) public onlyOwner {
+    BattleSkillLibrary.validate(skills);
+    require(numSkillsToCompare != 0, ZeroSkillsToCompare());
+    require(
+      numSkillsToCompare <= skills.length && numSkillsToCompare <= MAX_NUM_SKILLS_TO_COMPARE,
+      TooManySkillsToCompare()
+    );
+    _comparableSkills = skills;
+    _numSkillsToCompare = numSkillsToCompare;
+    emit ReplaceComparableSkills(skills, numSkillsToCompare);
     emit SetComparableSkills(skills, numSkillsToCompare);
   }
 
