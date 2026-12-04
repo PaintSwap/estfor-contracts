@@ -1,6 +1,5 @@
 import {ethers} from "hardhat"
 import {BRUSH_ADDRESS, WISHING_WELL_ADDRESS, PLAYERS_ADDRESS} from "./contractAddresses"
-import {Players, WishingWell} from "../typechain-types"
 import {getChainId} from "./utils"
 import {parseEther} from "ethers"
 
@@ -12,7 +11,10 @@ async function main() {
 
   const wishingWell = await ethers.getContractAt("WishingWell", WISHING_WELL_ADDRESS)
   const raffleCost = await wishingWell.getRaffleEntryCost()
-  const brush = await ethers.getContractAt("IERC20", BRUSH_ADDRESS)
+  const brush = await ethers.getContractAt(
+    "node_modules/@openzeppelin/contracts/token/ERC20/IERC20.sol:IERC20",
+    BRUSH_ADDRESS
+  )
   let tx = await brush.approve(wishingWell, parseEther("1000"))
   await tx.wait()
   const playerId = 1

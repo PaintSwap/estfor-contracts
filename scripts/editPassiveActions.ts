@@ -4,7 +4,6 @@ import {allPassiveActions} from "./data/passiveActions"
 import {EstforConstants} from "@paintswap/estfor-definitions"
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
-import {PassiveActions__factory} from "../typechain-types"
 
 async function main() {
   const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
@@ -53,7 +52,7 @@ async function main() {
   } else {
     if (useSafe) {
       const transactionSet: MetaTransactionData[] = []
-      const iface = PassiveActions__factory.createInterface()
+      const iface = passiveActions.interface
 
       transactionSet.push({
         to: ethers.getAddress(PASSIVE_ACTIONS_ADDRESS),

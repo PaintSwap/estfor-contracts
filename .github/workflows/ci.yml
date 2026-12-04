@@ -34,3 +34,5 @@ jobs:
           IS_BETA: "false"
       - name: Foundry tests
         run: forge test
+      - name: Deployment reconciliation tests
+        run: pnpm test:deployment-reconciliation

@@ -4,7 +4,6 @@ import {EstforConstants} from "@paintswap/estfor-definitions"
 import {ORDERBOOK_V2_ADDRESS} from "./contractAddresses"
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
-import {OrderBook__factory} from "../typechain-types"
 
 async function main() {
   const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
@@ -40,7 +39,7 @@ async function main() {
     })
     if (useSafe) {
       const transactionSet: MetaTransactionData[] = []
-      const iface = OrderBook__factory.createInterface()
+      const iface = orderBook.interface
 
       transactionSet.push({
         to: ethers.getAddress(ORDERBOOK_V2_ADDRESS),

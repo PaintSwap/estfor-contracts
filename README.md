@@ -8,7 +8,7 @@ All the smart contract code for the Estfor Kingdom MMORPG game on the Sonic Bloc
 
 Make sure `pnpm` is installed (or replace with equivalent npm instructions)
 
-Foundry is the default tool for compilation, testing, and deployment reconciliation. Legacy Hardhat scripts remain for workflows that still use them. The Foundry configuration pins Solidity 0.8.28.
+Use Foundry to compile contracts, run Solidity tests, and deploy a fresh game (`pnpm deploy:foundry`). `foundry.toml` pins Solidity 0.8.28. Hardhat runs the reconciliation tasks for existing deployments; these tasks use Forge for bytecode and Anvil for simulation.
 
 Install dependencies:
 
@@ -30,7 +30,7 @@ forge test
 
 ## Existing deployments
 
-Use `deployment:sync` to inspect or change a tracked deployment. The command loads `.env` automatically.
+Use `deployment:sync` to inspect or change a tracked deployment. The command loads `.env` automatically. Select the target with `--deployment` and the RPC environment, not Hardhat’s `--network`. Use `pnpm deployment:sync --help` to list options. See [retired scripts and remaining legacy operations](docs/deployment-reconciliation.md#retired-and-retained-scripts) before using a one-off script.
 
 Create and simulate a read-only plan:
 

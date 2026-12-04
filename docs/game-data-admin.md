@@ -1,8 +1,8 @@
 # Administrative game data
 
-[`pnpm deployment:sync`](./deployment-reconciliation.md) loads the default adapters in `scripts/gameDataAdmin.ts`. They manage only keys with repository intent:
+[`pnpm deployment:sync`](./deployment-reconciliation.md) uses `scripts/gameDataAdmin.ts` and the indexed subsidy adapters in `scripts/gameDataAdapters.ts`.
 
-- **Session subsidy limits and assignments:** Resolve selector targets from the selected deployment registry. Beta daily limits are ten times the live limits, as specified by `setGameSubsidyLimits.ts`. The registry cannot enumerate other group IDs and selector assignments. The adapter does not clear them.
+- **Session subsidy limits and assignments:** Resolve selector targets from the selected deployment registry. The adapter multiplies the [base daily limits](../scripts/data/groupSubsidyLimits.ts) by ten on beta. Sync checks indexed selectors and blocks stale selector removal if discovery is incomplete. It does not clear unlisted group limits. The read-only diagnostic checks only repository keys.
 - **Activity point calculations:** Manage only the activity types in `scripts/data/activityPointsCalculations.ts`. This table is the configuration from the admin script, not the initializer defaults. The adapter does not manage checkpoints, boosts, or unlisted types.
 - **Black market:** Manage the accepted currency and listed items for the repository's collection `1`. It can set an unset currency, but it blocks currency changes because pending purchases do not specify the payment item. Item comparison uses price, amount per purchase, and configured stock. It ignores current stock, activation, and item order. The adapter can add missing items as inactive entries. It blocks edits because `editShopItems` resets current stock. It does not infer removals or manage other collections.
 

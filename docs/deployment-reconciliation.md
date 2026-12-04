@@ -6,7 +6,26 @@ Use one command to inspect and manage an existing deployment:
 pnpm deployment:sync --deployment <deployment-id>
 ```
 
-The command loads `.env` before it reads configuration.
+The package command runs the `deployment:sync` Hardhat task. It loads `.env` before reading the deployment registry or RPC settings. Use `--deployment`, not `--network`, to select a target. Hardhat does not compile the contracts or run Solidity tests.
+
+## Retired and retained scripts
+
+Edit the desired data, then plan, review, apply, and resume. A removed command is not an alias for an immediate transaction.
+
+| Retired Hardhat scripts (names without `.ts`)                                                                                                                       | Replacement                                                                                                                                                     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deployUpgrade`, `deployImpls`, `deployBankBeaconUpgrade`, `integratePaintswapVRF` (package command `upgradeVRF`)                                                   | Reconcile implementation and library drift, Players delegates, the Bank beacon, and declared reinitializers from the deployment registry.                       |
+| `addActions`, `addActionChoices`, `addInstantActions`, `editInstantActions`, `removeInstantActions`, `addInstantVRFActions`, `editInstantVRFActions`                | Change the managed action tables. The adapters do not implement arbitrary definition rewrites or hard removals.                                                 |
+| `addItems`, `editItems`, `addCosmetics`, `addQuests`, `editQuests`, `removeQuests`, `addBasePets`, `editBasePets`                                                   | Change the corresponding canonical definitions. Review a plan with `--allow-removals` for a supported removal.                                                  |
+| `addShopItems`, `editShopItems`, `removeShopItem`, `addUnsellableShopItems`                                                                                         | Change the Shop buyable catalog or unsellable flags. Shop has separate removal and price-change limits.                                                         |
+| `setAvatars`, `setDailyRewards`, `addXPThresholdRewards`, `editXPThresholdRewards`, `editClanTiers`, `addTerritories`, `editTerritories`, `setTerritoryMinimumMMRs` | Change the avatar, reward, clan tier, or territory tables.                                                                                                      |
+| `setGameSubsidyLimits`, `addActivityPointsCalculations`, `addPromotion`                                                                                             | Change the managed subsidy rules, activity calculations, or deployment-specific [release manifest](./game-data-admin.md). Only missing promotions can be added. |
+
+Keep using separate operations for jobs that reconciliation cannot perform. Examples include minting, player-state resets, full action-definition edits, Shop flag resets, and one-time feature deployments that create proxies or allocate stock. See [game-data readiness](./game-data-readiness.md) for each adapter’s limits.
+
+The remaining legacy package commands use `hardhat.legacy.config.ts` and skip compilation. For operations that only call deployed contracts, run `forge build` first. These commands read Foundry ABIs and do not need a Hardhat build. To update a tracked ABI after a contract change, use `forge inspect <source>:<contract> abi --json` and review the change under `data/abi`.
+
+Historical deployments and upgrades (`deploy`, `deployAccountAbstraction`, `deployBlackMarketTrader`, `deployPetNFTReroll`, `deployWinter26Release`, `overhaulUpgrade`, and `impersonate`) still require the original Hardhat build. Restore `artifacts/` (including debug files and build-info), `cache/validations.json`, and `typechain-types/` from the same trusted build. Use the matching OpenZeppelin network manifest. Explorer verification of Hardhat deployments requires the matching source revision and artifacts. Do not substitute Foundry bytecode for a historical build. The repository-wide `pnpm typecheck` also checks the legacy scripts and needs their generated types; reconciliation itself does not.
 
 ## Modes
 

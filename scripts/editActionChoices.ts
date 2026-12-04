@@ -29,7 +29,6 @@ import {
 import {EstforConstants} from "@paintswap/estfor-definitions"
 import {getChainId, initialiseSafe, sendTransactionSetToSafe} from "./utils"
 import {MetaTransactionData, OperationType} from "@safe-global/types-kit"
-import {WorldActions__factory} from "../typechain-types"
 
 async function main() {
   const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
@@ -97,7 +96,7 @@ async function main() {
 
   if (useSafe) {
     const transactionSet: MetaTransactionData[] = []
-    const iface = WorldActions__factory.createInterface()
+    const iface = worldActions.interface
 
     transactionSet.push({
       to: ethers.getAddress(WORLD_ACTIONS_ADDRESS),

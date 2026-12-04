@@ -37,39 +37,45 @@ import type {UpgradeCandidate} from "./upgradeReconciliation"
 import {deploymentForReviewedPlan, promoteDeploymentRegistryAddresses} from "./deploymentPromotion"
 import {assertProposerFunding, estimateProposerFunding, renderProposerFunding} from "./deploymentFunding"
 
-const syncStartedAt = Date.now()
 const repositoryRoot = resolve(__dirname, "..")
 const reviewPlanFilePattern = /^(plan|remainder-plan(?:-[0-9a-f]{8})?)\.json$/
 
 type ReviewPlanName = "plan" | "remainder-plan" | `remainder-plan-${string}`
 
-function logProgress(message: string): void {
-  const elapsedSeconds = ((Date.now() - syncStartedAt) / 1000).toFixed(1)
-  console.log(`[deployment:sync +${elapsedSeconds}s] ${message}`)
+export interface DeploymentSyncArgs {
+  deployment: string
+  apply?: boolean
+  resume?: string
+  plan?: string
+  block?: string
+  output?: string
+  allowRemovals?: boolean
+  maxGameDataChanges?: string
+  maxGameDataRemovals?: string
+  maxShopChanges?: string
+  maxShopRemovals?: string
+  maxShopValueChange?: string
+  maxSafeOperations?: string
+  maxSafeGas?: string
+  maxPlanAgeBlocks?: string
 }
 
-function option(name: string): string | undefined {
-  const index = process.argv.indexOf(name)
-  if (index === -1) return undefined
-  const value = process.argv[index + 1]
-  if (!value || value.startsWith("--")) throw new Error(`${name} requires a value`)
-  return value
-}
-
-function integerOption(name: string, defaultValue: number): number {
-  const value = option(name)
+function integerOption(name: string, value: string | undefined, defaultValue: number): number {
   if (value === undefined) return defaultValue
   const parsed = Number(value)
   if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error(`${name} must be a non-negative integer`)
   return parsed
 }
 
-function bigintOption(name: string, defaultValue: bigint): bigint {
-  const value = option(name)
+function bigintOption(name: string, value: string | undefined, defaultValue: bigint): bigint {
   if (value === undefined) return defaultValue
-  const parsed = BigInt(value)
-  if (parsed < 0n) throw new Error(`${name} must be a non-negative integer`)
-  return parsed
+  try {
+    const parsed = BigInt(value)
+    if (parsed >= 0n) return parsed
+  } catch {
+    // Do not include the supplied value in a parse error.
+  }
+  throw new Error(`${name} must be a non-negative integer`)
 }
 
 function operationPayloads(plan: DeploymentPlan): string {
@@ -108,6 +114,7 @@ async function simulate(
   plan: DeploymentPlan,
   rpcUrl: string,
   deployment: ReturnType<typeof loadDeploymentRegistry>,
+  logProgress: (message: string) => void,
   includeCandidateGas = true
 ): Promise<void> {
   const reasons = [...plan.upgrades.blockedReasons, ...plan.shop.blockedReasons, ...plan.gameData.blockedReasons]
@@ -247,22 +254,31 @@ function readRunPlans(outputRoot: string, deploymentId: string, chainId: number)
   return plans
 }
 
-async function main() {
-  const apply = process.argv.includes("--apply")
-  const resumeRunId = option("--resume")
+async function syncDeployment(args: DeploymentSyncArgs): Promise<0 | 2> {
+  const syncStartedAt = Date.now()
+  const logProgress = (message: string) => {
+    const elapsedSeconds = ((Date.now() - syncStartedAt) / 1000).toFixed(1)
+    console.log(`[deployment:sync +${elapsedSeconds}s] ${message}`)
+  }
+  const {apply, resume: resumeRunId, deployment: deploymentId, plan: planPath, block: blockValue} = args
   if (apply && resumeRunId) throw new Error("Use either --apply or --resume, not both")
-  const deploymentId = option("--deployment")
   if (!deploymentId) throw new Error("--deployment is required (for example, sonic-live or sonic-beta)")
+  // Hardhat's string parser can consume the next flag as a missing option value.
+  for (const [name, value] of Object.entries(args)) {
+    if (typeof value === "string" && (!value || value.startsWith("--"))) {
+      const flag = name.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)
+      throw new Error(`--${flag} requires a value`)
+    }
+  }
   const reviewedPlanPath = apply
-    ? option("--plan")
+    ? planPath
     : resumeRunId
     ? resolve(repositoryRoot, "runs", deploymentId, resumeRunId, "plan.json")
     : undefined
   if (apply && !reviewedPlanPath) throw new Error("--apply requires --plan <reviewed-plan.json>")
-  if (!apply && process.argv.includes("--plan")) throw new Error("--plan is only valid with --apply")
+  if (!apply && planPath !== undefined) throw new Error("--plan is only valid with --apply")
   const rpcUrl = process.env.RPC_URL ?? process.env.SONIC_RPC
   if (!rpcUrl) throw new Error("RPC_URL or SONIC_RPC is required")
-  const blockValue = option("--block")
   const block = blockValue === undefined ? undefined : Number(blockValue)
   if (block !== undefined && (!Number.isSafeInteger(block) || block < 0))
     throw new Error("--block must be a non-negative integer")
@@ -301,14 +317,34 @@ async function main() {
           ),
         }
       : {
-          allowRemovals: process.argv.includes("--allow-removals"),
-          maxGameDataChanges: integerOption("--max-game-data-changes", DEFAULT_GAME_DATA_LIMITS.maxChanges),
-          maxGameDataRemovals: integerOption("--max-game-data-removals", DEFAULT_GAME_DATA_LIMITS.maxRemovals),
-          maxChangedItems: integerOption("--max-shop-changes", DEFAULT_SHOP_LIMITS.maxChangedItems),
-          maxRemovals: integerOption("--max-shop-removals", DEFAULT_SHOP_LIMITS.maxRemovals),
-          maxAggregatePriceChange: bigintOption("--max-shop-value-change", DEFAULT_SHOP_LIMITS.maxAggregatePriceChange),
-          maxSafeOperations: integerOption("--max-safe-operations", DEFAULT_SAFE_BATCH_LIMITS.maxOperations),
-          maxSafeGas: bigintOption("--max-safe-gas", DEFAULT_SAFE_BATCH_LIMITS.maxGas),
+          allowRemovals: args.allowRemovals ?? false,
+          maxGameDataChanges: integerOption(
+            "--max-game-data-changes",
+            args.maxGameDataChanges,
+            DEFAULT_GAME_DATA_LIMITS.maxChanges
+          ),
+          maxGameDataRemovals: integerOption(
+            "--max-game-data-removals",
+            args.maxGameDataRemovals,
+            DEFAULT_GAME_DATA_LIMITS.maxRemovals
+          ),
+          maxChangedItems: integerOption(
+            "--max-shop-changes",
+            args.maxShopChanges,
+            DEFAULT_SHOP_LIMITS.maxChangedItems
+          ),
+          maxRemovals: integerOption("--max-shop-removals", args.maxShopRemovals, DEFAULT_SHOP_LIMITS.maxRemovals),
+          maxAggregatePriceChange: bigintOption(
+            "--max-shop-value-change",
+            args.maxShopValueChange,
+            DEFAULT_SHOP_LIMITS.maxAggregatePriceChange
+          ),
+          maxSafeOperations: integerOption(
+            "--max-safe-operations",
+            args.maxSafeOperations,
+            DEFAULT_SAFE_BATCH_LIMITS.maxOperations
+          ),
+          maxSafeGas: bigintOption("--max-safe-gas", args.maxSafeGas, DEFAULT_SAFE_BATCH_LIMITS.maxGas),
         }),
   }
   logProgress(
@@ -364,12 +400,12 @@ async function main() {
     !reviewedPlan ||
     reviewedPlan.simulation?.status === "blocked" ||
     reviewedPlan.simulation?.candidateDeployments.every(({estimatedGas}) => estimatedGas !== undefined) !== false
-  await simulate(plan, rpcUrl, planDeployment, includeCandidateGas)
+  await simulate(plan, rpcUrl, planDeployment, logProgress, includeCandidateGas)
   const simulation = plan.simulation
   if (!simulation) throw new Error("Plan simulation did not produce a result")
   if (reviewedPlan && plan.planHash !== reviewedPlan.planHash)
     throw new Error(`Reviewed plan ${reviewedPlan.planHash} does not match current repository inputs ${plan.planHash}`)
-  const requestedOutput = option("--output")
+  const requestedOutput = args.output
   const outputRoot = reviewedPlanPath
     ? resolve(dirname(reviewedPlanPath))
     : requestedOutput
@@ -402,8 +438,7 @@ async function main() {
       console.log(renderProposerFunding(funding, deployment.chainId))
       if (funding.shortfall > 0n) console.warn("Fund the proposer before apply; no transactions have been sent")
     }
-    if (plan.summary.errors !== 0) process.exitCode = 2
-    return
+    return plan.summary.errors === 0 ? 0 : 2
   }
 
   if (plan.summary.errors !== 0) throw new Error("Cannot submit a plan with alignment errors")
@@ -421,7 +456,7 @@ async function main() {
       plan.pendingCandidates.length === 0
     ) {
       console.log("Deployment is aligned; no Safe proposal remains")
-      return
+      return 0
     }
     const api = process.env.SAFE_API_KEY ? createSafeApi(deployment.chainId, process.env.SAFE_API_KEY) : null
     const journals = readdirSync(outputRoot)
@@ -570,7 +605,7 @@ async function main() {
       })
     }
     const remainderPlan = buildRemainderPlan(currentStatePlan, pendingOperationIds)
-    await simulate(remainderPlan, rpcUrl, deployment)
+    await simulate(remainderPlan, rpcUrl, deployment, logProgress)
     const remainderName = remainderPlanName(remainderPlan)
     const remainderBatches = safeBatchesForPlan(remainderPlan)
     const remainderPaths = writePlanFiles(outputRoot, remainderName, remainderPlan, remainderBatches)
@@ -592,7 +627,7 @@ async function main() {
         throw new Error("Safe proposals executed, but final deployment verification is not aligned")
       console.log("Final verification passed; the managed deployment plan is empty")
     }
-    return
+    return 0
   }
 
   if (
@@ -602,13 +637,12 @@ async function main() {
     plan.pendingOperationIds.length === 0
   ) {
     console.log("Deployment is already aligned; no Safe proposal was submitted")
-    return
+    return 0
   }
 
   if (batches.length === 0 && plan.upgrades.candidates.length === 0) {
     console.log(`Deployment remains pending with ${plan.pendingOperationIds.length} Safe operations`)
-    process.exitCode = 2
-    return
+    return 2
   }
   if (batches.length !== 0 && !proposerPrivateKey) {
     throw new Error("PROPOSER_PRIVATE_KEY is required for Safe proposal apply")
@@ -616,7 +650,7 @@ async function main() {
 
   logProgress("Checking reviewed plan age and existing candidate code")
   const latestBlock = await provider.getBlockNumber()
-  const maxPlanAgeBlocks = integerOption("--max-plan-age-blocks", 3_600)
+  const maxPlanAgeBlocks = integerOption("--max-plan-age-blocks", args.maxPlanAgeBlocks, 3_600)
   if (latestBlock - plan.observationBlock.number > maxPlanAgeBlocks)
     throw new Error(
       `Reviewed plan is ${latestBlock - plan.observationBlock.number} blocks old; maximum is ${maxPlanAgeBlocks}`
@@ -649,7 +683,7 @@ async function main() {
   const currentPlan = reviewedPlan?.pendingOperationIds?.length
     ? buildRemainderPlan(builtCurrentPlan, new Set(reviewedPlan.pendingOperationIds))
     : builtCurrentPlan
-  await simulate(currentPlan, rpcUrl, deployment)
+  await simulate(currentPlan, rpcUrl, deployment, logProgress)
   if (
     currentPlan.summary.errors !== 0 ||
     authorityPayload(currentPlan) !== authorityPayload(plan) ||
@@ -691,8 +725,7 @@ async function main() {
 
   if (batches.length === 0) {
     console.log("Candidate code deployed without an authority operation; deployment remains pending")
-    process.exitCode = 2
-    return
+    return 2
   }
 
   logProgress("Initializing Safe protocol and API clients")
@@ -746,9 +779,19 @@ async function main() {
     console.log(`Submitted Safe batch ${batch.index + 1} at nonce ${journal.nonce}: ${journal.safeTxHash}`)
   }
   logProgress("Deployment sync completed")
+  return 0
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : error)
-  process.exitCode = 1
-})
+export async function runDeploymentSync(args: DeploymentSyncArgs): Promise<0 | 1 | 2> {
+  try {
+    return await syncDeployment(args)
+  } catch (error) {
+    let message = error instanceof Error ? error.message : String(error)
+    for (const name of ["RPC_URL", "SONIC_RPC", "PROPOSER_PRIVATE_KEY", "SAFE_API_KEY"]) {
+      const value = process.env[name]
+      if (value) message = message.split(value).join(`[${name}]`)
+    }
+    console.error(message)
+    return 1
+  }
+}

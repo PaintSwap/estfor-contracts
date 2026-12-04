@@ -3,7 +3,6 @@ import {WORLD_ACTIONS_ADDRESS} from "./contractAddresses"
 import {EstforConstants} from "@paintswap/estfor-definitions"
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
-import {WorldActions__factory} from "../typechain-types"
 
 // Use with caution, this will cause issues for any players that are using this actionChoice
 async function main() {
@@ -18,7 +17,7 @@ async function main() {
 
   if (useSafe) {
     const transactionSet: MetaTransactionData[] = []
-    const iface = WorldActions__factory.createInterface()
+    const iface = worldActions.interface
 
     transactionSet.push({
       to: ethers.getAddress(WORLD_ACTIONS_ADDRESS),

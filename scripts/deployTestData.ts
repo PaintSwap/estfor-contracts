@@ -12,7 +12,7 @@ import {
   BANK_ADDRESS,
 } from "./contractAddresses"
 import {addTestData} from "./addTestData"
-import {
+import type {
   Bank,
   BankFactory,
   Clans,

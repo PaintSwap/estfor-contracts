@@ -2,7 +2,7 @@ import {EstforConstants, EstforTypes} from "@paintswap/estfor-definitions"
 import {QUEST_BURN_BAN} from "@paintswap/estfor-definitions/constants"
 import {ClanRank, OrderSide, TokenIdInfo} from "@paintswap/estfor-definitions/types"
 import {ethers} from "hardhat"
-import {
+import type {
   Bank,
   BankFactory,
   Clans,

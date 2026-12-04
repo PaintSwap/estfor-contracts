@@ -66,7 +66,7 @@ Keep this file while Hardhat upgrade scripts need it. Do not select deployments 
 
 ### Hardhat changes are imperative and manually selected
 
-[`scripts/deployUpgrade.ts`](../scripts/deployUpgrade.ts) imports stable addresses, uses booleans and commented transaction entries to select work, prepares implementations, and either upgrades directly or proposes a Safe batch. The many `add*`, `edit*`, `remove*`, and `set*` commands in [`package.json`](../package.json) repeat the same release-specific pattern.
+Before reconciliation, `deployUpgrade.ts` selected implementations manually and either upgraded them directly or proposed a Safe batch. The [operator guide](./deployment-reconciliation.md#retired-and-retained-scripts) lists the replacements and explains which imperative scripts remain.
 
 [`scripts/utils.ts`](../scripts/utils.ts) contains both the old and current execution concepts:
 

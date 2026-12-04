@@ -1,6 +1,6 @@
 import {mkdir, rename, writeFile} from "node:fs/promises"
 import {dirname, join, resolve} from "node:path"
-import {parseArgs} from "node:util"
+
 import {AbiCoder, FetchRequest, isHexString, JsonRpcProvider, toQuantity} from "ethers"
 import {loadDeploymentRegistry, type DeploymentRegistry} from "./deploymentRegistry"
 import {
@@ -239,40 +239,30 @@ export async function writeGameDataDiff(options: GameDataDiffOptions): Promise<G
 }
 
 const usage =
-  "Usage: ts-node scripts/gameDataDiff.ts --deployment ID --domains DOMAIN[,DOMAIN...] --block NUMBER --output DIR (RPC_URL must be set)"
+  "Usage: pnpm exec hardhat deployment:game-data-diff --deployment ID --domains DOMAIN[,DOMAIN...] --block NUMBER --output DIR (RPC_URL must be set)"
 
 function safeMessage(error: unknown): string {
   return error instanceof DiagnosticError ? error.message : "Game-data diagnostic failed"
 }
 
-async function main(): Promise<void> {
-  const {values, tokens} = parseArgs({
-    options: {
-      deployment: {type: "string"},
-      domains: {type: "string"},
-      block: {type: "string"},
-      output: {type: "string"},
-      help: {type: "boolean"},
-    },
-    tokens: true,
-  })
-  if (values.help) {
-    console.log(usage)
-    return
-  }
+export interface GameDataDiffArgs {
+  deployment: string
+  domains: string
+  block: string
+  output: string
+}
+
+async function diagnoseGameData(args: GameDataDiffArgs): Promise<0 | 1> {
+  const {deployment: deploymentId, domains, block, output} = args
   if (
-    new Set(tokens.map((token) => token.kind === "option" && token.name)).size !== tokens.length ||
-    !values.deployment ||
-    !values.domains ||
-    !values.block ||
-    !/^\d+$/.test(values.block) ||
-    !values.output
+    [deploymentId, domains, block, output].some((value) => !value || value.startsWith("--")) ||
+    !/^\d+$/.test(block)
   ) {
     throw new DiagnosticError(usage)
   }
   const rpcUrl = process.env.RPC_URL
   if (!rpcUrl) throw new DiagnosticError("Set RPC_URL to a read-only RPC endpoint")
-  const deployment = loadDeploymentRegistry(values.deployment)
+  const deployment = loadDeploymentRegistry(deploymentId)
   const request = new FetchRequest(rpcUrl)
   // Cold remote-backed forks can spend more than 30 seconds reading the clan tier ID mapping in one call.
   request.timeout = 120_000
@@ -282,26 +272,26 @@ async function main(): Promise<void> {
     const summary = await writeGameDataDiff({
       provider,
       deployment,
-      block: Number(values.block),
-      domains: values.domains.split(",").map((domain) => domain.trim()),
-      output: values.output,
+      block: Number(block),
+      domains: domains.split(",").map((domain) => domain.trim()),
+      output,
     })
     if (summary.status === "complete") {
       console.log(`Game-data diagnostic complete: ${summary.domains.length} domain reports`)
-    } else {
-      console.error(
-        `Game-data diagnostic ${summary.status}: ${summary.error ?? "one or more domains could not be read"}`
-      )
-      process.exitCode = 1
+      return 0
     }
+    console.error(`Game-data diagnostic ${summary.status}: ${summary.error ?? "one or more domains could not be read"}`)
+    return 1
   } finally {
     provider.destroy()
   }
 }
 
-if (require.main === module) {
-  main().catch((error) => {
+export async function runGameDataDiff(args: GameDataDiffArgs): Promise<0 | 1> {
+  try {
+    return await diagnoseGameData(args)
+  } catch (error) {
     console.error(safeMessage(error))
-    process.exitCode = 1
-  })
+    return 1
+  }
 }

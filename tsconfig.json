@@ -10,5 +10,5 @@
     "outDir": "./dist"
   },
   "include": ["./scripts/**/*.ts", "./test/**/*.ts", "./typechain-types/**/*.ts"],
-  "files": ["./hardhat.config.ts"]
+  "files": ["./hardhat.config.ts", "./hardhat.legacy.config.ts"]
 }

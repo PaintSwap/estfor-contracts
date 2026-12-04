@@ -3,7 +3,6 @@ import {ITEM_NFT_ADDRESS} from "./contractAddresses"
 
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe, isBeta} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
-import {ItemNFT__factory} from "../typechain-types"
 
 async function main() {
   const [owner, , proposer] = await ethers.getSigners() // 0 is old deployer, 2 is proposer for Safe (new deployer)
@@ -11,9 +10,10 @@ async function main() {
   const {useSafe, apiKit, protocolKit} = await initialiseSafe(network)
   console.log(`Set itemNFT base uri with: ${owner.address} on chain id ${network.chainId}, useSafe: ${useSafe}`)
 
+  const itemNFT = await ethers.getContractAt("ItemNFT", ITEM_NFT_ADDRESS)
   if (useSafe) {
     const transactionSet: MetaTransactionData[] = []
-    const iface = ItemNFT__factory.createInterface()
+    const iface = itemNFT.interface
 
     transactionSet.push({
       to: ethers.getAddress(ITEM_NFT_ADDRESS),
@@ -25,7 +25,6 @@ async function main() {
     })
     await sendTransactionSetToSafe(network, protocolKit, apiKit, transactionSet, proposer)
   } else {
-    const itemNFT = await ethers.getContractAt("ItemNFT", ITEM_NFT_ADDRESS)
     await itemNFT.setBaseURI("ipfs://bafybeiggbntyqyxzppi5u7c4e4kwxyzvfo2vqemlocbwyjmgnpztuklh4y/")
   }
 }

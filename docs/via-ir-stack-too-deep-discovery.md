@@ -30,13 +30,13 @@ Solidity code generation stops at the first stack-too-deep error in a compilatio
 
 The scan included production contracts and libraries. Interfaces, global-definition-only files, archived contracts, and test mocks were not treated as independent production offenders. A broader scan of all 115 Solidity files under `contracts/` found no additional direct diagnostic location.
 
-## Current compiler configuration
+## Compiler configuration during discovery
 
-| Tool    | Configuration                                                                                                              | Location                  |
-| ------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
-| Foundry | Solidity 0.8.28, Cancun, optimizer enabled, 9,999,999 runs, legacy codegen by default, with targeted `via-ir` restrictions | `foundry.toml`            |
-| Hardhat | Solidity 0.8.28, Cancun, optimizer enabled, 9,999,999 runs, `viaIR: true`                                                  | `hardhat.config.ts:20-30` |
-| Slither | Passes `--via-ir --optimize` to Solidity                                                                                   | `slither.config.json:3`   |
+| Tool    | Configuration                                                                                                              | Location                 |
+| ------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| Foundry | Solidity 0.8.28, Cancun, optimizer enabled, 9,999,999 runs, legacy codegen by default, with targeted `via-ir` restrictions | `foundry.toml`           |
+| Hardhat | Solidity 0.8.28, Cancun, optimizer enabled, 9,999,999 runs, `viaIR: true`                                                  | historical Hardhat build |
+| Slither | Passes `--via-ir --optimize` to Solidity                                                                                   | `slither.config.json:3`  |
 
 Foundry accepts `FOUNDRY_VIA_IR=false` as a non-persistent override. This made it possible to inspect the legacy pipeline without editing configuration.
 

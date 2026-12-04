@@ -1,21 +1,8 @@
 import {ethers} from "hardhat"
-import {
-  CLANS_ADDRESS,
-  PET_NFT_ADDRESS,
-  PLAYER_NFT_ADDRESS,
-  WISHING_WELL_ADDRESS,
-  WORLD_ACTIONS_ADDRESS,
-} from "./contractAddresses"
+import {CLANS_ADDRESS, PET_NFT_ADDRESS, PLAYER_NFT_ADDRESS, WISHING_WELL_ADDRESS} from "./contractAddresses"
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe, isBeta} from "./utils"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
 import {parseEther} from "ethers"
-import {
-  Clans__factory,
-  PetNFT__factory,
-  PlayerNFT__factory,
-  WishingWell__factory,
-  WorldActions__factory,
-} from "../typechain-types"
 import {allClanTiers, allClanTiersBeta} from "./data/clans"
 
 async function main() {
@@ -35,10 +22,10 @@ async function main() {
 
   if (useSafe) {
     const transactionSet: MetaTransactionData[] = []
-    const iface = PlayerNFT__factory.createInterface()
-    const clanIface = Clans__factory.createInterface()
-    const petIface = PetNFT__factory.createInterface()
-    const wishingWellIface = WishingWell__factory.createInterface()
+    const iface = playerNFT.interface
+    const clanIface = (await ethers.getContractAt("Clans", CLANS_ADDRESS)).interface
+    const petIface = (await ethers.getContractAt("PetNFT", PET_NFT_ADDRESS)).interface
+    const wishingWellIface = (await ethers.getContractAt("WishingWell", WISHING_WELL_ADDRESS)).interface
 
     transactionSet.push({
       to: ethers.getAddress(PLAYER_NFT_ADDRESS),

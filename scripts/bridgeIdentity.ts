@@ -7,7 +7,7 @@ import type {ContractName, DeploymentRegistry} from "./deploymentRegistry"
 const BRIDGE_SOURCE = "contracts/Bridge/Bridge.sol"
 const SONIC_GENESIS = "0x411c75a1b1c2f2f458bcf243e7743d114e0117a4233cc13d91e7efc8fe8b0f3b"
 // The legacy manifest tracks both proxies but does not store constructor arguments.
-// The Sonic branches of deploy.ts and deployUpgrade.ts specify the same endpoint.
+// The Sonic deployment in deploy.ts used this endpoint for both proxies.
 const SONIC_ENDPOINT = "0x6F475642a6e85809B1c36Fa62763669b1b48DD5B"
 const declarations = {
   endpoint: {

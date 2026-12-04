@@ -3,7 +3,6 @@ import {ethers} from "hardhat"
 import {ITEM_NFT_ADDRESS} from "./contractAddresses"
 import {allItems} from "./data/items"
 import {getSafeUpgradeTransaction, initialiseSafe, sendTransactionSetToSafe} from "./utils"
-import {ItemNFT__factory} from "../typechain-types"
 import {OperationType, MetaTransactionData} from "@safe-global/types-kit"
 
 async function main() {
@@ -23,7 +22,7 @@ async function main() {
   // } else {
   if (useSafe) {
     const transactionSet: MetaTransactionData[] = []
-    const iface = ItemNFT__factory.createInterface()
+    const iface = itemNFT.interface
 
     transactionSet.push({
       to: ethers.getAddress(ITEM_NFT_ADDRESS),
