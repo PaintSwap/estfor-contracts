@@ -155,6 +155,11 @@
   },
   {
     "inputs": [],
+    "name": "InvalidRecoveryAmount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "InvalidTokenId",
     "type": "error"
   },
@@ -877,6 +882,34 @@
       }
     ],
     "name": "addItems",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "from",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "ids",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "amounts",
+        "type": "uint256[]"
+      }
+    ],
+    "name": "adminBatchTransferFrom",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"

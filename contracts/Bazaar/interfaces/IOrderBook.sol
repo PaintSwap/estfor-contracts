@@ -51,6 +51,7 @@ interface IOrderBook is IERC1155Receiver {
   event AddedToBook(address maker, OrderSide side, uint256 orderId, uint256 tokenId, uint256 price, uint256 quantity);
   event OrdersMatched(address taker, uint256[] orderIds, uint256[] quantities);
   event OrdersCancelled(address maker, uint256[] orderIds);
+  event OrdersTransferred(address indexed from, address indexed to, uint40[] orderIds);
   event FailedToAddToBook(address maker, OrderSide side, uint256 tokenId, uint256 price, uint256 quantity);
   event ClaimedTokens(address user, uint256[] orderIds, uint256 amount);
   event ClaimedNFTs(address user, uint256[] orderIds, uint256[] tokenIds, uint256[] amounts);
@@ -70,6 +71,8 @@ interface IOrderBook is IERC1155Receiver {
   error PriceZero();
   error LengthMismatch();
   error NotMaker();
+  error InvalidRecoveryAddress();
+  error InvalidOrderCount();
   error NothingToClaim();
   error TooManyOrdersHit();
   error MaxOrdersNotMultipleOfOrdersInSegment();
@@ -84,6 +87,9 @@ interface IOrderBook is IERC1155Receiver {
   function limitOrders(LimitOrder[] calldata orders) external;
 
   function cancelOrders(uint256[] calldata orderIds, CancelOrder[] calldata cancelClaimableTokenInfos) external;
+
+  /// @notice Transfer the maker's cancellation rights and all existing and future claims without moving escrow.
+  function adminTransferOrders(address from, address to, uint40[] calldata orderIds) external;
 
   function cancelAndMakeLimitOrders(
     uint256[] calldata orderIds,

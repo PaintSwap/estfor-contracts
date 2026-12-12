@@ -20,6 +20,7 @@ import {BloomFilter} from "./libraries/BloomFilter.sol";
 import "./globals/all.sol";
 
 // Each NFT represents a player. This contract deals with the NFTs, and the Players contract deals with the player data
+/// @custom:oz-upgrades-from PlayerNFTV1
 contract PlayerNFT is UUPSUpgradeable, OwnableUpgradeable, SamWitchERC1155UpgradeableSinglePerToken, IMarketplaceNFT, IPlayerNFT {
   using BloomFilter for BloomFilter.Filter;
 
@@ -520,6 +521,12 @@ contract PlayerNFT is UUPSUpgradeable, OwnableUpgradeable, SamWitchERC1155Upgrad
 
   function setMarketplaceAddress(address marketplaceAddress) external onlyOwner {
     _marketplaceAddress = marketplaceAddress;
+  }
+
+  /// @notice Recover a player from its expected holder without operator approval.
+  function adminTransferFrom(address from, address to, uint256 playerId) external onlyOwner {
+    require(to != from && to != address(0xdEaD), ERC1155InvalidReceiver(to));
+    _safeTransferFrom(from, to, playerId, 1, "");
   }
 
   function setCosmeticsAddress(address cosmeticsAddress) external onlyOwner {
