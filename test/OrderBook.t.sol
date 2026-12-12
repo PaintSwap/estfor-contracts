@@ -64,32 +64,27 @@ contract OrderBookTest is EstforTest {
     infos[0] = IOrderBook.TokenIdInfo({tick: tick, minQuantity: minQuantity});
   }
 
-  function _deploy(uint16 devFee, uint8 burntFee, address dev) private returns (OrderBook deployed) {
-    OrderBook implementation = _deployOrderBookImplementation();
-    deployed = OrderBook(
-      address(
-        new ERC1967Proxy(
-          address(implementation),
-          abi.encodeCall(
-            OrderBook.initialize,
-            (IERC1155(address(erc1155)), address(brush), dev, devFee, burntFee, ORDERBOOK_MAX_ORDERS_PER_PRICE)
-          )
-        )
+  function _deploy(OrderBook implementation, uint16 devFee, uint8 burntFee, address dev) private {
+    new ERC1967Proxy(
+      address(implementation),
+      abi.encodeCall(
+        OrderBook.initialize,
+        (IERC1155(address(erc1155)), address(brush), dev, devFee, burntFee, ORDERBOOK_MAX_ORDERS_PER_PRICE)
       )
     );
   }
 
   function testInitializationConstraintsAndViews() public {
+    OrderBook implementation = _deployOrderBookImplementation();
     vm.expectRevert(IOrderBook.DevFeeNotSet.selector);
-    _deploy(0, 30, DEV);
+    _deploy(implementation, 0, 30, DEV);
     vm.expectRevert(IOrderBook.ZeroAddress.selector);
-    _deploy(30, 30, address(0));
+    _deploy(implementation, 30, 30, address(0));
     vm.expectRevert(IOrderBook.DevFeeTooHigh.selector);
-    _deploy(10_000, 30, DEV);
-    _deploy(0, 30, address(0));
+    _deploy(implementation, 10_000, 30, DEV);
+    _deploy(implementation, 0, 30, address(0));
 
     TestERC721 erc721 = new TestERC721();
-    OrderBook implementation = _deployOrderBookImplementation();
     vm.expectRevert(IOrderBook.NotERC1155.selector);
     new ERC1967Proxy(
       address(implementation),
@@ -201,6 +196,76 @@ contract OrderBookTest is EstforTest {
     orderBook.limitOrders(_order(IOrderBook.OrderSide.Buy, PRICE, 0));
     vm.expectRevert(IOrderBook.PriceZero.selector);
     orderBook.limitOrders(_order(IOrderBook.OrderSide.Buy, 0, 1));
+  }
+
+  function testRecoveryTransfersExistingAndFutureProceedsWithoutLosingPriority() public {
+    orderBook.setFees(address(0), 0, 0);
+    vm.prank(ALICE);
+    orderBook.limitOrders(_orders(IOrderBook.OrderSide.Sell, PRICE, 5, 2));
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Buy, PRICE, 7));
+    uint40[] memory ids = new uint40[](2);
+    ids[0] = 1;
+    ids[1] = 2;
+    vm.expectEmit(true, true, false, true, address(orderBook));
+    emit IOrderBook.OrdersTransferred(ALICE, BOB, ids);
+    orderBook.adminTransferOrders(ALICE, BOB, ids);
+
+    IOrderBook.Order[] memory asks = orderBook.allOrdersAtPrice(IOrderBook.OrderSide.Sell, ORDERBOOK_TOKEN_ID, PRICE);
+    assertEq(asks[0].id, 2);
+    assertEq(asks[0].maker, BOB);
+    assertEq(asks[0].quantity, 3);
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Buy, PRICE, 3));
+    vm.prank(ALICE);
+    vm.expectRevert(IOrderBook.NotMaker.selector);
+    orderBook.claimTokens(_uints(1, 2));
+    vm.prank(BOB);
+    orderBook.claimTokens(_uints(1, 2));
+    assertEq(brush.balanceOf(ALICE), ORDERBOOK_INITIAL_COINS);
+    assertEq(brush.balanceOf(BOB), 10 * PRICE);
+  }
+
+  function testRecoveryTransfersFilledItemsAndRemainingBidRefund() public {
+    vm.prank(ALICE);
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Buy, PRICE, 10));
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Sell, PRICE, 3));
+    orderBook.adminTransferOrders(ALICE, BOB, _ids40(1));
+    vm.startPrank(ALICE);
+    vm.expectRevert(IOrderBook.NotMaker.selector);
+    orderBook.claimNFTs(_uints(1));
+    vm.expectRevert(IOrderBook.NotMaker.selector);
+    orderBook.cancelOrders(_uints(1), _cancel(IOrderBook.OrderSide.Buy, PRICE));
+    vm.stopPrank();
+    vm.startPrank(BOB);
+    orderBook.claimNFTs(_uints(1));
+    orderBook.cancelOrders(_uints(1), _cancel(IOrderBook.OrderSide.Buy, PRICE));
+    vm.stopPrank();
+    assertEq(erc1155.balanceOf(BOB, ORDERBOOK_TOKEN_ID), 3);
+    assertEq(brush.balanceOf(BOB), 7 * PRICE);
+  }
+
+  function testOrderRecoveryRequiresOwnerAndExpectedMakerForEntireBatch() public {
+    vm.prank(ALICE);
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Sell, PRICE, 1));
+    orderBook.limitOrders(_order(IOrderBook.OrderSide.Sell, PRICE, 2));
+    vm.prank(ALICE);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, ALICE));
+    orderBook.adminTransferOrders(ALICE, BOB, _ids40(1));
+    vm.expectRevert(IOrderBook.InvalidRecoveryAddress.selector);
+    orderBook.adminTransferOrders(address(0), BOB, _ids40(3));
+    vm.expectRevert(IOrderBook.InvalidRecoveryAddress.selector);
+    orderBook.adminTransferOrders(ALICE, address(0), _ids40(1));
+    vm.expectRevert(IOrderBook.InvalidOrderCount.selector);
+    orderBook.adminTransferOrders(ALICE, BOB, new uint40[](201));
+    uint40[] memory ids = new uint40[](2);
+    ids[0] = 1;
+    ids[1] = 2;
+    vm.expectRevert(IOrderBook.NotMaker.selector);
+    orderBook.adminTransferOrders(ALICE, BOB, ids);
+    ids[1] = 1;
+    vm.expectRevert(IOrderBook.NotMaker.selector);
+    orderBook.adminTransferOrders(ALICE, BOB, ids);
+    assertEq(orderBook.getClaimableTokenInfo(1).maker, ALICE);
+    assertEq(orderBook.getClaimableTokenInfo(2).maker, address(this));
   }
 
   function testCancelBuyAndSellRefundsAndDefensiveErrors() public {

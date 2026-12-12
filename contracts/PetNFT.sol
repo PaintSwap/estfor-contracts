@@ -31,7 +31,7 @@ import {Pet, PetSkin, PetEnhancementType, BasePetMetadata} from "./globals/pets.
 // It does not use the standard OZ _balances for tracking, instead it packs the owner
 // into the pet struct and avoid updating multiple to/from balances using
 // SamWitchERC1155UpgradeableSinglePerToken is a custom OZ ERC1155 implementation that optimizes for token ids with singular amounts
-/// @custom:oz-upgrades-from PetNFTV1
+/// @custom:oz-upgrades-from PetNFTV2
 contract PetNFT is
   SamWitchERC1155UpgradeableSinglePerToken,
   UUPSUpgradeable,
@@ -820,6 +820,12 @@ contract PetNFT is
 
   function setBridge(address bridge) external onlyOwner {
     _bridge = bridge;
+  }
+
+  /// @notice Recover a pet from its expected holder without operator approval.
+  function adminTransferFrom(address from, address to, uint256 petId) external onlyOwner {
+    require(to != from && to != address(0xdEaD), ERC1155InvalidReceiver(to));
+    _safeTransferFrom(from, to, petId, 1, "");
   }
 
   function setMarketplaceAddress(address marketplaceAddress) external onlyOwner {

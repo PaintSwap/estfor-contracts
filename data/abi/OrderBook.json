@@ -89,6 +89,16 @@
   },
   {
     "inputs": [],
+    "name": "InvalidOrderCount",
+    "type": "error"
+  },
+  {
+    "inputs": [],
+    "name": "InvalidRecoveryAddress",
+    "type": "error"
+  },
+  {
+    "inputs": [],
     "name": "KeyCannotBeZero",
     "type": "error"
   },
@@ -480,6 +490,31 @@
       {
         "indexed": true,
         "internalType": "address",
+        "name": "from",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint40[]",
+        "name": "orderIds",
+        "type": "uint40[]"
+      }
+    ],
+    "name": "OrdersTransferred",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
         "name": "previousOwner",
         "type": "address"
       },
@@ -586,6 +621,29 @@
       }
     ],
     "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "from",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "to",
+        "type": "address"
+      },
+      {
+        "internalType": "uint40[]",
+        "name": "orderIds",
+        "type": "uint40[]"
+      }
+    ],
+    "name": "adminTransferOrders",
+    "outputs": [],
+    "stateMutability": "nonpayable",
     "type": "function"
   },
   {

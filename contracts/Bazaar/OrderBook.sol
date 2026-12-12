@@ -18,7 +18,7 @@ import {IOrderBook} from "./interfaces/IOrderBook.sol";
 /// @notice This efficient ERC1155 order book is an upgradeable UUPS proxy contract. It has functions for bulk placing
 ///         limit orders, cancelling limit orders, and claiming NFTs and tokens from filled or partially filled orders.
 ///         It suppports ERC2981 royalties, and optional dev & burn fees on successful trades.
-/// @custom:oz-upgrades-from OrderBookV2
+/// @custom:oz-upgrades-from OrderBookV3
 contract OrderBook is
   UUPSUpgradeable,
   OwnableUpgradeable,
@@ -165,6 +165,21 @@ contract OrderBook is
   /// @param orders Information about the orders so that they can be found in the order book
   function cancelOrders(uint256[] calldata orderIds, CancelOrder[] calldata orders) external override nonReentrant {
     _cancelOrders(orderIds, orders);
+  }
+
+  function adminTransferOrders(
+    address from,
+    address to,
+    uint40[] calldata orderIds
+  ) external override onlyOwner nonReentrant {
+    require(from != address(0) && to != address(0) && from != to && to != address(0xdEaD), InvalidRecoveryAddress());
+    require(orderIds.length != 0 && orderIds.length <= MAX_CLAIMABLE_ORDERS, InvalidOrderCount());
+    for (uint256 i; i < orderIds.length; ++i) {
+      ClaimableTokenInfo storage info = _tokenClaimables[orderIds[i]];
+      require(info.maker == from, NotMaker());
+      info.maker = to;
+    }
+    emit OrdersTransferred(from, to, orderIds);
   }
 
   /// @notice Cancel multiple orders and place multiple limit orders in the order book. Can be used to replace orders

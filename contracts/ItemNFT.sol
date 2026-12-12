@@ -16,7 +16,7 @@ import {AdminAccess} from "./AdminAccess.sol";
 import {BoostType, BulkTransferInfo, CombatStats, EquipPosition, Item, ItemInput, Skill, IS_FULL_MODE_BIT, IS_AVAILABLE_BIT} from "./globals/all.sol";
 
 // The NFT contract contains data related to the items and who owns them
-/// @custom:oz-upgrades-from ItemNFTV1
+/// @custom:oz-upgrades-from ItemNFTV2
 contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IERC2981, IItemNFT {
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
@@ -36,6 +36,7 @@ contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IER
   error NotBurner();
   error LengthMismatch();
   error InvalidStateReadRange();
+  error InvalidRecoveryAmount();
 
   struct ItemInfo {
     uint40 timestampFirstMint;
@@ -450,6 +451,22 @@ contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IER
 
   function setBaseURI(string calldata baseURI) external onlyOwner {
     _baseURI = baseURI;
+  }
+
+  /// @notice Recover wallet balances without operator approval. Recover escrow through the order book instead.
+  function adminBatchTransferFrom(
+    address from,
+    address to,
+    uint256[] calldata ids,
+    uint256[] calldata amounts
+  ) external onlyOwner {
+    require(from != address(0xdEaD), ERC1155InvalidSender(from));
+    require(to != from && to != address(0xdEaD), ERC1155InvalidReceiver(to));
+    require(ids.length != 0 && ids.length == amounts.length, LengthMismatch());
+    for (uint256 i; i < amounts.length; ++i) {
+      require(amounts[i] != 0, InvalidRecoveryAmount());
+    }
+    _safeBatchTransferFrom(from, to, ids, amounts, "");
   }
 
   function airdrop(address[] calldata tos, uint256 tokenId, uint256[] calldata amounts) external onlyOwner {
