@@ -21,8 +21,13 @@ it("uses one BankFactory identity for planning, deployment, reuse, finalization 
   const artifactPath = join(canonicalOut, "BankFactory.sol/BankFactory.json")
   const {mkdtempSync, readFileSync, readdirSync, rmSync, statSync} = fs
   const canonical = JSON.parse(readFileSync(artifactPath, "utf8"))
-  const beaconProxy = JSON.parse(readFileSync(join(canonicalOut, "BeaconProxy.sol/BeaconProxy.json"), "utf8")).bytecode
-    .object as string
+  const proxyDir = join(canonicalOut, "BeaconProxy.sol")
+  const proxy = readdirSync(proxyDir)
+    .filter((file) => /^BeaconProxy(\..+)?\.json$/.test(file))
+    .map((file) => JSON.parse(readFileSync(join(proxyDir, file), "utf8")))
+    .find(({metadata}) => Boolean(metadata.settings.viaIR) === artifact.viaIR)
+  assert.ok(proxy, "Expected BeaconProxy compiled with the BankFactory profile")
+  const beaconProxy = proxy.bytecode.object as string
   const metadataSize = Number.parseInt(beaconProxy.slice(-4), 16) + 2
   const metadataOffset = beaconProxy.length - metadataSize * 2
   assert.equal(beaconProxy.slice(metadataOffset, metadataOffset + 12), "a26469706673") // CBOR map with an IPFS hash

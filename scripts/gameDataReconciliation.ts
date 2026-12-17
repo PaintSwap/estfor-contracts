@@ -66,9 +66,8 @@ export function syncAdaptersFor(
         "raids",
         "raid-combat-actions",
         "base-pets",
-      ].includes(domain) ||
-      domain.startsWith("orderbook-token-constraints:") ||
-      domain.endsWith("-battle-skills")
+        "orderbook-token-constraints:orderbookV2",
+      ].includes(domain) || domain.endsWith("-battle-skills")
   )
   const replaced = new Set([
     "daily-and-weekly-rewards",

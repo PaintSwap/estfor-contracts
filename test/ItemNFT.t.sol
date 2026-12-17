@@ -108,6 +108,26 @@ contract ItemNFTTest is EstforTest {
     assertEq(itemNFT.getItem(BRONZE_AXE).minXP, 200);
   }
 
+  function testChangeEquipPositionThroughNone() public {
+    _addItem(BRONZE_AXE, EquipPosition.RIGHT_HAND, true);
+    ItemInput[] memory items = new ItemInput[](1);
+    items[0] = _item(BRONZE_AXE, EquipPosition.HEAD);
+    vm.expectRevert(ItemNFT.EquipmentPositionShouldNotChange.selector);
+    itemNFT.replaceItems(items);
+
+    items[0].equipPosition = EquipPosition.NONE;
+    itemNFT.editItems(items);
+    assertEq(uint8(itemNFT.getEquipPosition(BRONZE_AXE)), uint8(EquipPosition.NONE));
+
+    items[0].equipPosition = EquipPosition.HEAD;
+    itemNFT.replaceItems(items);
+    assertEq(uint8(itemNFT.getEquipPosition(BRONZE_AXE)), uint8(EquipPosition.HEAD));
+
+    items[0].equipPosition = EquipPosition.NONE;
+    itemNFT.replaceItems(items);
+    assertEq(uint8(itemNFT.getEquipPosition(BRONZE_AXE)), uint8(EquipPosition.NONE));
+  }
+
   function testReplaceItemsMatchesFreshAddAndPreservesMintState() public {
     ItemInput[] memory items = new ItemInput[](1);
     items[0] = _item(BRONZE_AXE, EquipPosition.RIGHT_HAND);

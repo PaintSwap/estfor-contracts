@@ -16,8 +16,7 @@ import {AdminAccess} from "../AdminAccess.sol";
 import {BoostType, BulkTransferInfo, CombatStats, EquipPosition, Item, ItemInput, Skill, IS_FULL_MODE_BIT, IS_AVAILABLE_BIT} from "../globals/all.sol";
 
 // The NFT contract contains data related to the items and who owns them
-/// @custom:oz-upgrades-from ItemNFTV2
-contract ItemNFTV3 is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IERC2981, IItemNFT {
+contract ItemNFTV4 is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IERC2981, IItemNFT {
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
   event AddItems(ItemInput[] items);
@@ -227,7 +226,7 @@ contract ItemNFTV3 is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, I
     _tokenURIs[input.tokenId] = input.metadataURI;
   }
 
-  function _editItem(ItemInput calldata inputItem) private {
+  function _editItem(ItemInput calldata inputItem, bool replace) private {
     require(exists(inputItem.tokenId), ItemDoesNotExist(inputItem.tokenId));
     EquipPosition oldPosition = _items[inputItem.tokenId].equipPosition;
     EquipPosition newPosition = inputItem.equipPosition;
@@ -241,6 +240,8 @@ contract ItemNFTV3 is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, I
       oldPosition == newPosition || oldPosition == EquipPosition.NONE || isRightHandPositionSwapWithBothHands,
       EquipmentPositionShouldNotChange()
     );
+    // The library skips zero healing and NONE boosts. Clear the definition first to match a fresh add.
+    if (replace) delete _items[inputItem.tokenId];
     _setItem(inputItem);
   }
 
@@ -408,16 +409,27 @@ contract ItemNFTV3 is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, I
     emit AddItems(inputItems);
   }
 
-  function editItems(ItemInput[] calldata inputItems) external onlyOwner {
+  function _editItems(ItemInput[] calldata inputItems, bool replace) private {
     for (uint256 i = 0; i < inputItems.length; ++i) {
-      _editItem(inputItems[i]);
+      _editItem(inputItems[i], replace);
     }
 
     emit EditItems(inputItems);
   }
 
-  // This should be only used when an item is not in active use
-  // because it could mess up queued actions potentially
+  /// @notice Edit definitions. Zero healing and a NONE boost leave those fields unchanged.
+  function editItems(ItemInput[] calldata inputItems) external onlyOwner {
+    _editItems(inputItems, false);
+  }
+
+  /// @notice Replace existing definitions with the values a fresh add would store.
+  /// @dev Equipment position restrictions still apply. Balances, supply and first-mint timestamps are unchanged.
+  function replaceItems(ItemInput[] calldata inputItems) external onlyOwner {
+    _editItems(inputItems, true);
+  }
+
+  // Do not remove a definition in active use. A live queue can reference an item even with zero supply.
+  // Reconciliation cannot prove a definition has no queued references, so it does not call this method.
   function removeItems(uint16[] calldata itemTokenIds) external onlyOwner {
     for (uint256 i = 0; i < itemTokenIds.length; ++i) {
       require(exists(itemTokenIds[i]), ItemDoesNotExist(itemTokenIds[i]));

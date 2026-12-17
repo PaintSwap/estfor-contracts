@@ -792,38 +792,36 @@ export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapte
     },
   })
 
-  for (const contract of ["bazaar", "orderbookV2"] as const) {
-    const immutableTicks = new Map<string, string>()
-    adapters.push({
-      domain: `orderbook-token-constraints:${contract}`,
-      contract,
-      desired: (ctx) => allOrderBookTokenIdInfos.map((input) => row(input.tokenId, ctx.value("getTokenIdInfo", input))),
-      async read(ctx) {
-        immutableTicks.clear()
-        const [count, isComplete] = await ctx.call("getTokenIdDiscoveryState")
-        const keys = new Set([
-          ...(await ctx.index("getKnownTokenIds", count)),
-          ...allOrderBookTokenIdInfos.map((input) => String(input.tokenId)),
-        ])
-        const records = []
-        for (const id of keys) {
-          immutableTicks.set(id, String(await ctx.call("getImmutableTick", [id])))
-          const value = ctx.value("getTokenIdInfo", await ctx.call("getTokenIdInfo", [id]))
-          if (value.tick !== "0" || value.minQuantity !== "0") records.push(row(id, value))
-        }
-        return {records, completeness: isComplete ? "complete" : "incomplete"}
-      },
-      write(action, id, current) {
-        if (action === "remove") return [call("removeTokenIdInfos", [id])]
-        const input = allOrderBookTokenIdInfos.find((input) => String(input.tokenId) === id)!
-        const tick = immutableTicks.get(id) ?? current?.value.tick ?? "0"
-        if (tick !== "0" && tick !== String(input.tick)) throw new Error("OrderBook tick is immutable")
-        return [call("setTokenIdInfos", [id], [input])]
-      },
-      notes: [
-        "Removal requires an empty bid and ask book. Retained immutable ticks are checked even for removed records; no reset bypass is used.",
-      ],
-    })
-  }
+  const immutableTicks = new Map<string, string>()
+  adapters.push({
+    domain: "orderbook-token-constraints:orderbookV2",
+    contract: "orderbookV2",
+    desired: (ctx) => allOrderBookTokenIdInfos.map((input) => row(input.tokenId, ctx.value("getTokenIdInfo", input))),
+    async read(ctx) {
+      immutableTicks.clear()
+      const [count, isComplete] = await ctx.call("getTokenIdDiscoveryState")
+      const keys = new Set([
+        ...(await ctx.index("getKnownTokenIds", count)),
+        ...allOrderBookTokenIdInfos.map((input) => String(input.tokenId)),
+      ])
+      const records = []
+      for (const id of keys) {
+        immutableTicks.set(id, String(await ctx.call("getImmutableTick", [id])))
+        const value = ctx.value("getTokenIdInfo", await ctx.call("getTokenIdInfo", [id]))
+        if (value.tick !== "0" || value.minQuantity !== "0") records.push(row(id, value))
+      }
+      return {records, completeness: isComplete ? "complete" : "incomplete"}
+    },
+    write(action, id, current) {
+      if (action === "remove") return [call("removeTokenIdInfos", [id])]
+      const input = allOrderBookTokenIdInfos.find((input) => String(input.tokenId) === id)!
+      const tick = immutableTicks.get(id) ?? current?.value.tick ?? "0"
+      if (tick !== "0" && tick !== String(input.tick)) throw new Error("OrderBook tick is immutable")
+      return [call("setTokenIdInfos", [id], [input])]
+    },
+    notes: [
+      "Removal requires an empty bid and ask book. Retained immutable ticks are checked even for removed records; no reset bypass is used.",
+    ],
+  })
   return adapters
 }

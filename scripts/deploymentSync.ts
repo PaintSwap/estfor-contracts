@@ -35,6 +35,7 @@ import type {DeploymentPlan, DeploymentPlanOptions} from "./deploymentInventory"
 import {deployUpgradeCandidates, verifyCompletedUpgradeCandidates} from "./upgradeReconciliation"
 import type {UpgradeCandidate} from "./upgradeReconciliation"
 import {deploymentForReviewedPlan, promoteDeploymentRegistryAddresses} from "./deploymentPromotion"
+import {recordVerifiedLayouts} from "./deploymentStorage"
 import {assertProposerFunding, estimateProposerFunding, renderProposerFunding} from "./deploymentFunding"
 
 const repositoryRoot = resolve(__dirname, "..")
@@ -564,6 +565,8 @@ async function syncDeployment(args: DeploymentSyncArgs): Promise<0 | 2> {
         currentBlock,
         new Set(runPlans.keys())
       )
+      // Inventory uses these files when reporting missing baselines. Write them before hashing the remainder.
+      recordVerifiedLayouts(deployment.chainId, completedCandidates.values())
       const promotedDeployment = structuredClone(deployment)
       for (const [name, address] of Object.entries(updates)) {
         const contract = promotedDeployment.contracts[name as UpgradeCandidate["contractName"]]

@@ -175,13 +175,6 @@ const groups: readonly {
     groupId: 15, // Order Book group
     limit: 50,
     functions: [
-      ["bazaar", "cancelAndMakeLimitOrders(uint256[],(uint8,uint256,uint256)[],(uint8,uint256,uint256,uint24)[])"],
-      ["bazaar", "cancelOrders(uint256[],(uint8,uint256,uint256)[])"],
-      ["bazaar", "claimAll(uint256[],uint256[])"],
-      ["bazaar", "claimNFTs(uint256[])"],
-      ["bazaar", "claimTokens(uint256[])"],
-      ["bazaar", "limitOrders((uint8,uint256,uint256,uint24)[])"],
-      ["bazaar", "marketOrder((uint8,uint256,uint24,uint256))"],
       ["orderbookV2", "cancelAndMakeLimitOrders(uint256[],(uint8,uint256,uint256)[],(uint8,uint256,uint256,uint24)[])"],
       ["orderbookV2", "cancelOrders(uint256[],(uint8,uint256,uint256)[])"],
       ["orderbookV2", "claimAll(uint256[],uint256[])"],

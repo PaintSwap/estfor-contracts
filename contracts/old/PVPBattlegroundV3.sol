@@ -24,7 +24,6 @@ import {EstforLibrary} from "../EstforLibrary.sol";
 import {PlayersLibrary} from "../Players/PlayersLibrary.sol";
 
 // For battling a single player vs player
-/// @custom:oz-upgrades-from PVPBattlegroundV2
 contract PVPBattlegroundV3 is UUPSUpgradeable, OwnableUpgradeable, PaintswapVRFConsumerUpgradeable, IPVPBattleground {
   using SafeCast for uint256;
 

@@ -222,11 +222,10 @@ const desiredTokenConstraints = desiredRecords(tokenConstraintsType, allOrderBoo
 const emptyTokenConstraints = encode(tokenConstraintsType, [0, 0])
 const orderbook: GameDataAdapter = {
   domain: "orderbook-token-constraints",
-  // DeployGame seeds the original Bazaar slot; orderbookV2 is a separate release deployment.
-  contract: "bazaar",
-  scope: "Known token IDs on the fresh-deploy Bazaar; other token IDs are not discoverable",
+  contract: "orderbookV2",
+  scope: "Known token IDs on orderbookV2; other token IDs are not scanned",
   async read(ctx) {
-    const current = await readRecords(ctx, "bazaar", "getTokenIdInfo", orderbookIds, (info) => {
+    const current = await readRecords(ctx, "orderbookV2", "getTokenIdInfo", orderbookIds, (info) => {
       const value = encode(tokenConstraintsType, info)
       return value === emptyTokenConstraints ? null : value
     })

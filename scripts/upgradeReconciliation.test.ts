@@ -7,6 +7,7 @@ import {AbiCoder, Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddre
 import {loadArtifactFingerprint, loadImplementationCreationCode, prepareCandidateArtifacts} from "./deploymentArtifacts"
 import deploymentArtifacts = require("./deploymentArtifacts")
 import {loadDeploymentRegistry} from "./deploymentRegistry"
+import {layoutFile, recordVerifiedLayouts, validateDeployedStorage} from "./deploymentStorage"
 import {buildUpgradePlan, deployUpgradeCandidates, readCandidateJournal} from "./upgradeReconciliation"
 import type {UpgradeInventoryInput} from "./upgradeReconciliation"
 import type {ProposerFunding} from "./deploymentFunding"
@@ -100,6 +101,55 @@ describe("implementation upgrade reconciliation", function () {
     })
     assert.match(unknown.blockedReasons[0], /comparison is unknown/)
     assert.equal(unknown.operations.length, 0)
+  })
+
+  it("checks the deployed layout separately for every target, even with the same candidate build", async () => {
+    const bazaar = "0xb16fbc5251Da4c4beADC685406ed2b2c5Fa5f1a8"
+    const secondBook = "0x3610D2cBe6C67A9c74FFc3098428E2891b0F679E"
+    const book = inventory("orderbookV2", "executable-drift")
+    const plan = (implementationAddress: string) =>
+      buildUpgradePlan(provider, deployment, 1, [{...book, implementationAddress}], {deployerAddress: deployer})
+
+    assert.deepEqual((await plan(secondBook)).blockedReasons, [])
+    const incompatible = await plan(bazaar)
+    assert.deepEqual(incompatible.operations, [])
+    assert.match(incompatible.validationFailures[0].output, /_activityPoints/)
+    const missing = await plan(shop.implementationAddress)
+    assert.deepEqual(missing.operations, [])
+    assert.match(missing.blockedReasons[0], /missing.*layout/i)
+  })
+
+  it("accepts only the approved Promotion ID 5 rename and preserves the verified layout for the next run", async (t) => {
+    const original = "0xDE3723F91c8A8e002b95F48a594c9f4813BFdCe8"
+    const plan = await buildUpgradePlan(
+      provider,
+      deployment,
+      1,
+      [
+        inventory("promotionsLibrary", "exact-match"),
+        {...inventory("promotions", "executable-drift"), implementationAddress: original},
+      ],
+      {deployerAddress: deployer}
+    )
+    assert.deepEqual(plan.blockedReasons, [])
+    const [candidate] = plan.candidates
+    const directory = mkdtempSync(join(tmpdir(), "verified-layout-"))
+    t.after(() => rmSync(directory, {recursive: true, force: true}))
+    const {candidateAddress} = candidate
+    recordVerifiedLayouts(146, [candidate], directory)
+    recordVerifiedLayouts(146, [candidate], directory)
+    assert.doesNotThrow(() => validateDeployedStorage(146, candidateAddress, candidate, directory))
+    const path = layoutFile(146, candidateAddress, directory)
+    const layout = JSON.parse(readFileSync(path, "utf8"))
+    const promotion = Object.values<{label: string; members: string[]}>(layout.types).find(
+      (t) => t.label === "enum Promotion"
+    )!
+    assert.equal(promotion.members[5], "ANNIV3_2026")
+    promotion.members[5] = "HOLIDAY4"
+    promotion.members[6] = "OTHER"
+    writeFileSync(path, JSON.stringify(layout))
+    assert.throws(() => validateDeployedStorage(146, candidateAddress, candidate, directory), /incompatible/)
+    assert.throws(() => recordVerifiedLayouts(146, [candidate], directory), /Conflicting/)
   })
 
   it("links creation code from the same registry used by runtime comparison", function () {

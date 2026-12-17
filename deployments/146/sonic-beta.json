@@ -30,7 +30,6 @@
     "adminAccess": {"kind": "uups", "address": "0xc06b7bb82b6312c1c2c2de3e375f04d97e80de57"},
     "itemNFTLibrary": {"kind": "library", "address": "0x324aaf9d7c8d6914615ed6eef05b8bed69a2aba2"},
     "itemNFT": {"kind": "uups", "address": "0x8ee7d355f76fb5621ee89bca431ba0cd39fe14c5"},
-    "bazaar": {"kind": "uups", "address": "0xae4bd229721ff40c07162c1720e060a2a5c89ff6"},
     "estforLibrary": {"kind": "library", "address": "0x96977118842d6f209f9442e76d7de04d393480d8"},
     "playerNFT": {"kind": "uups", "address": "0xbf5eed84c0cdff089c9dd6086ddf805d111ef35b"},
     "quests": {"kind": "uups", "address": "0xd896af0dd1d3533d5d86d4be52df9546a97ddb4d"},

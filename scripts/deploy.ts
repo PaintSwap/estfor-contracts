@@ -409,7 +409,7 @@ async function main() {
     }
   )) as unknown as OrderBook
   await orderBook.waitForDeployment()
-  console.log(`bazaar = "${(await orderBook.getAddress()).toLocaleLowerCase()}"`)
+  console.log(`orderbookV2 = "${(await orderBook.getAddress()).toLocaleLowerCase()}"`)
 
   // Create NFT contract which contains all the players
   const estforLibrary = await ethers.deployContract("EstforLibrary")

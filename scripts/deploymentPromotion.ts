@@ -178,10 +178,6 @@ function readJournal(file: string, expected?: JournalExpectation): Journal {
   }
   return journal
 }
-function formatJson(file: string, value: unknown): string {
-  const options = prettier.resolveConfig.sync(file) ?? {}
-  return prettier.format(JSON.stringify(value), {...options, parser: "json"})
-}
 function syncDirectory(directory: string): void {
   const descriptor = openSync(directory, "r")
   try {
@@ -190,7 +186,9 @@ function syncDirectory(directory: string): void {
     closeSync(descriptor)
   }
 }
-function atomicWrite(file: string, contents: string, mode: number): void {
+export function writeDeploymentJson(file: string, value: unknown, mode: number): void {
+  const options = prettier.resolveConfig.sync(file) ?? {}
+  const contents = prettier.format(JSON.stringify(value), {...options, parser: "json"})
   const temporary = `${file}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`
   try {
     const descriptor = openSync(temporary, "wx", mode)
@@ -268,9 +266,9 @@ export function promoteDeploymentRegistryAddresses(
   const afterIntentHash = hashDeploymentRegistryIntent(planned.deployment)
   const file = journalPath(runDirectory, afterIntentHash)
   if (!existsSync(file))
-    atomicWrite(
+    writeDeploymentJson(
       file,
-      formatJson(file, {
+      {
         schemaVersion: 1,
         deploymentId: currentFile.deployment.deploymentId,
         chainId: currentFile.deployment.chainId,
@@ -278,7 +276,7 @@ export function promoteDeploymentRegistryAddresses(
         afterIntentHash,
         updates: planned.journalUpdates,
         observationBlock: observedBlock,
-      }),
+      },
       0o600
     )
   readJournal(file, {before: currentFile.deployment, afterIntentHash, updates: planned.journalUpdates})
@@ -294,7 +292,7 @@ export function promoteDeploymentRegistryAddresses(
   if (hashDeploymentRegistryIntent(editedDeployment) !== afterIntentHash) {
     throw new Error(`Registry promotion ${file} produced an invalid after intent`)
   }
-  atomicWrite(registryFile, formatJson(registryFile, editedRaw), 0o644)
+  writeDeploymentJson(registryFile, editedRaw, 0o644)
   return {deployment: editedDeployment, updatedContracts: Object.keys(latest.journalUpdates) as ContractName[]}
 }
 

@@ -13,7 +13,6 @@ import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol
 import {IActivityPoints, IActivityPointsCaller, ActivityType} from "../ActivityPoints/interfaces/IActivityPoints.sol";
 
 // The contract allows items to be bought/sold
-/// @custom:oz-upgrades-from ShopV1
 contract ShopV2 is UUPSUpgradeable, OwnableUpgradeable, IActivityPointsCaller {
   using SafeERC20 for IERC20;
 

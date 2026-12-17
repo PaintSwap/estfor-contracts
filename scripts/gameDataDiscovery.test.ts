@@ -17,13 +17,16 @@ import {toRpcTransaction} from "./reconciliation"
 import {buildSafeBatches} from "./safeReconciliation"
 
 describe("game-data plan safety", () => {
-  it("selects one sync writer per domain, including both order books, without reading deferred state", async () => {
+  it("selects one sync writer per domain and only the active order book without reading deferred state", async () => {
     const deployment = loadDeploymentRegistry("sonic-beta")
     const provider = {} as JsonRpcProvider
     const adapters = syncAdaptersFor(provider, deployment, 123)
     const names = new Set(adapters.map(({domain}) => domain))
     assert.equal(names.size, adapters.length)
-    assert.ok(names.has("orderbook-token-constraints:bazaar") && names.has("orderbook-token-constraints:orderbookV2"))
+    assert.deepEqual(
+      adapters.filter(({domain}) => domain.startsWith("orderbook-token-constraints")).map(({contract}) => contract),
+      ["orderbookV2"]
+    )
     assert.ok(!names.has("orderbook-token-constraints") && !names.has("daily-and-weekly-rewards"))
     assert.ok(names.has("shop-supporter-packs") && names.has("base-raids"))
     const plan = await buildGameDataPlan(
@@ -123,9 +126,9 @@ describe("game-data plan safety", () => {
   })
   it("blocks reactivation when a removed OrderBook key retains a different tick", async () => {
     const adapter = gameDataAdapters(loadDeploymentRegistry("sonic-beta")).find(
-      (a) => a.domain === "orderbook-token-constraints:bazaar"
+      (a) => a.domain === "orderbook-token-constraints:orderbookV2"
     )!
-    const abi = loadContractInterface("bazaar")
+    const abi = loadContractInterface("orderbookV2")
     const ctx = gameDataContext({call: async () => "0x"}, "target", 1, abi)
     const selected = adapter.desired(ctx)[0]
     const retainedTick = BigInt(selected.value.tick) + 1n
@@ -346,7 +349,7 @@ describe("game-data adapters against compiled contracts", () => {
           "avatars",
           "daily-rewards",
           "clan-tiers",
-          "orderbook-token-constraints:bazaar",
+          "orderbook-token-constraints:orderbookV2",
         ].includes(adapter.domain)
       ) {
         for (const operation of adapter.write("remove", selected[0].key, selected[0]))

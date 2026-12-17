@@ -86,7 +86,12 @@ it("resolves subsidy targets and limits from the selected deployment without cle
       return args[0] === address && args[1] === shopSelector ? 99n : 0n
     })
     const snapshot = await subsidy.read(ctx)
-    assert.equal(seen.length, 98)
+    assert.equal(seen.length, 91)
+    const claim = id("claimTokens(uint256[])").slice(0, 10)
+    assert.deepEqual(
+      seen.filter((key) => key.endsWith(`:${claim}`)),
+      [`${getAddress(deployment.contracts.orderbookV2.address)}:${claim}`]
+    )
     assert.ok(seen.includes(`${getAddress(brush)}:${brushSelector}`))
     assert.ok(seen.includes(`${address}:${shopSelector}`))
     const key = `function:${address.toLowerCase()}:${shopSelector}`

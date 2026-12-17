@@ -56,7 +56,7 @@ async function main() {
   assert.equal(addresses.chainId, 31337)
   assert.equal(addresses.isBeta, true)
   assert.deepEqual(manifest.configuration, {isBeta: true, addTestData: false})
-  const addressKey = (name: ContractName) => (name === "bazaar" ? "orderBook" : name)
+  const addressKey = (name: ContractName) => (name === "orderbookV2" ? "orderBook" : name)
 
   const request = new FetchRequest(rpc)
   request.timeout = 20_000

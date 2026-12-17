@@ -1,8 +1,9 @@
 [profile.default]
 # Sonic's Brio hardfork raises the contract size limit (~48kb), so all profiles share the same
-# optimizer settings. Only sources that exceed legacy-codegen stack limits use the via-ir profile.
+# optimizer settings. Use via-ir where legacy code generation exceeds stack or code size limits.
 src = "contracts"
 test = "test"
+script = "scripts"
 out = "out"
 cache_path = "cache-foundry"
 libs = ["node_modules", "lib"]
@@ -16,30 +17,26 @@ additional_compiler_profiles = [
 ]
 compilation_restrictions = [
   { paths = "contracts/Bazaar/OrderBook.sol", via_ir = true },
-  { paths = "contracts/old/OrderBookV1.sol", via_ir = true },
   { paths = "contracts/old/OrderBookV2.sol", via_ir = true },
   { paths = "contracts/old/OrderBookV3.sol", via_ir = true },
   { paths = "contracts/PetNFTLibrary.sol", via_ir = true },
   { paths = "contracts/Clans/Clans.sol", via_ir = true },
-  { paths = "contracts/old/ClansV1.sol", via_ir = true },
   { paths = "contracts/old/ClansV2.sol", via_ir = true },
   { paths = "contracts/Players/PlayersLibrary.sol", via_ir = true },
   { paths = "contracts/Clans/CombatantsHelper.sol", via_ir = true },
   { paths = "contracts/old/CombatantsHelperV1.sol", via_ir = true },
   { paths = "contracts/Clans/LockedBankVaultsLibrary.sol", via_ir = true },
-  { paths = "contracts/old/dependencies/Clans/LockedBankVaultsLibrary.sol", via_ir = true },
   { paths = "contracts/Quests.sol", via_ir = true },
   { paths = "contracts/old/QuestsV1.sol", via_ir = true },
   { paths = "contracts/PlayerNFT.sol", via_ir = true },
-  { paths = "contracts/old/PlayerNFTV1.sol", via_ir = true },
   { paths = "contracts/old/PlayerNFTV2.sol", via_ir = true },
   { paths = "contracts/old/PlayerNFTV3.sol", via_ir = true },
   { paths = "contracts/PassiveActions.sol", via_ir = true },
-  { paths = "contracts/old/PassiveActionsV1.sol", via_ir = true },
   { paths = "contracts/old/PassiveActionsV2.sol", via_ir = true },
   { paths = "contracts/Session/UsageBasedSessionModule.sol", via_ir = true },
   { paths = "contracts/old/UsageBasedSessionModuleV1.sol", via_ir = true },
   { paths = "contracts/test/LockedBankVaultsBattleResultDecoder.sol", via_ir = true },
+  { paths = "scripts/DeployGame.s.sol", via_ir = true },
 ]
 libraries = [
   "contracts/EstforLibrary.sol:EstforLibrary:0x0000000000000000000000000000000000001001",

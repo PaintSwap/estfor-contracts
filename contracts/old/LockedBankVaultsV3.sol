@@ -29,7 +29,6 @@ import {BankRelay} from "../Clans/BankRelay.sol";
 
 import {IActivityPoints, IActivityPointsCaller, ActivityType} from "../ActivityPoints/interfaces/IActivityPoints.sol";
 
-/// @custom:oz-upgrades-from LockedBankVaultsV2
 contract LockedBankVaultsV3 is
   UUPSUpgradeable,
   OwnableUpgradeable,

@@ -16,7 +16,7 @@ import {AdminAccess} from "./AdminAccess.sol";
 import {BoostType, BulkTransferInfo, CombatStats, EquipPosition, Item, ItemInput, Skill, IS_FULL_MODE_BIT, IS_AVAILABLE_BIT} from "./globals/all.sol";
 
 // The NFT contract contains data related to the items and who owns them
-/// @custom:oz-upgrades-from ItemNFTV3
+/// @custom:oz-upgrades-from ItemNFTV4
 contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IERC2981, IItemNFT {
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
@@ -236,9 +236,11 @@ contract ItemNFT is UUPSUpgradeable, OwnableUpgradeable, ERC1155Upgradeable, IER
       newPosition == EquipPosition.BOTH_HANDS) ||
       (oldPosition == EquipPosition.BOTH_HANDS && newPosition == EquipPosition.RIGHT_HAND);
 
-    // Allowed to go from BOTH_HANDS to RIGHT_HAND or RIGHT_HAND to BOTH_HANDS
     require(
-      oldPosition == newPosition || oldPosition == EquipPosition.NONE || isRightHandPositionSwapWithBothHands,
+      oldPosition == newPosition ||
+        oldPosition == EquipPosition.NONE ||
+        newPosition == EquipPosition.NONE ||
+        isRightHandPositionSwapWithBothHands,
       EquipmentPositionShouldNotChange()
     );
     // The library skips zero healing and NONE boosts. Clear the definition first to match a fresh add.

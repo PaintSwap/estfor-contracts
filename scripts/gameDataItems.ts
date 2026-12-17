@@ -79,6 +79,7 @@ function canChangePosition(before: number, after: number): boolean {
   return (
     before === after ||
     before === EquipPosition.NONE ||
+    after === EquipPosition.NONE ||
     (before === EquipPosition.RIGHT_HAND && after === EquipPosition.BOTH_HANDS) ||
     (before === EquipPosition.BOTH_HANDS && after === EquipPosition.RIGHT_HAND)
   )

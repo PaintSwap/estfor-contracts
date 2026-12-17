@@ -9,7 +9,6 @@ import {IItemNFT} from "../interfaces/IItemNFT.sol";
 // solhint-disable-next-line no-global-import
 import "../globals/all.sol";
 
-/// @custom:oz-upgrades-from GlobalEventsV1
 contract GlobalEventsV2 is UUPSUpgradeable, OwnableUpgradeable {
   error EventIdZero();
   error StartTimeZero();

@@ -13,7 +13,6 @@ import {
   COSMETICS_ADDRESS,
   PLAYERS_LIBRARY_ADDRESS,
   VRF_ADDRESS,
-  BAZAAR_ADDRESS,
   INSTANT_VRF_ACTIONS_ADDRESS,
   PASSIVE_ACTIONS_ADDRESS,
 } from "./contractAddresses"
@@ -33,7 +32,6 @@ import {
   BlackMarketTrader__factory,
   Players__factory,
   ItemNFT__factory,
-  OrderBook__factory,
   PetNFT__factory,
   InstantVRFActions__factory,
   PassiveActions__factory,
@@ -44,7 +42,6 @@ import {Skill} from "@paintswap/estfor-definitions/types"
 import {parseEther} from "ethers"
 import {allItems} from "./data/items"
 import {allBlackMarketItems, blackMarketCollection} from "./data/blackMarketItems"
-import {allOrderBookTokenIdInfos} from "./data/orderbookTokenIdInfos"
 import {allBasePets} from "./data/pets"
 import {allInstantVRFActions} from "./data/instantVRFActions"
 import {allPassiveActions} from "./data/passiveActions"
@@ -62,7 +59,6 @@ async function main() {
 
   const blackMarketTraderIface = BlackMarketTrader__factory.createInterface()
   const itemIface = ItemNFT__factory.createInterface()
-  const orderbookIface = OrderBook__factory.createInterface()
   const petIface = PetNFT__factory.createInterface()
   const instantVRFActionIface = InstantVRFActions__factory.createInterface()
   const passiveActionIface = PassiveActions__factory.createInterface()
@@ -194,7 +190,6 @@ async function main() {
       EstforConstants.PASSIVE_ACTION_RIFT_EGG_TIER5,
     ])
     const cosmetics = new Set([EstforConstants.BORDER_002_RIFT])
-    const orderBookTokenIdInfos = allOrderBookTokenIdInfos.filter((tokenIdInfo) => itemSet.has(tokenIdInfo.tokenId))
 
     // Set addresses and approvals
     transactionSet.push(getSafeUpgradeTransaction(PLAYERS_ADDRESS, players))
@@ -238,15 +233,6 @@ async function main() {
       data: blackMarketTraderIface.encodeFunctionData("setAcceptedItemId", [
         blackMarketCollection.eventId,
         blackMarketCollection.acceptedItemId,
-      ]),
-      operation: OperationType.Call,
-    })
-    transactionSet.push({
-      to: ethers.getAddress(BAZAAR_ADDRESS),
-      value: "0",
-      data: orderbookIface.encodeFunctionData("setTokenIdInfos", [
-        orderBookTokenIdInfos.map((info) => info.tokenId),
-        orderBookTokenIdInfos,
       ]),
       operation: OperationType.Call,
     })

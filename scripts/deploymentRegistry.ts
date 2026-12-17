@@ -21,7 +21,6 @@ export const CONTRACT_NAMES = [
   "adminAccess",
   "itemNFTLibrary",
   "itemNFT",
-  "bazaar",
   "estforLibrary",
   "playerNFT",
   "quests",

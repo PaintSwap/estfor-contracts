@@ -451,17 +451,17 @@ it("projects pet metadata into input shape and discovers stale IDs only in bound
   assert.match(String(adapter.mutation(change(staleId, current[staleId], null), ctx)), /no API to remove/)
 })
 
-it("targets the fresh-deploy Bazaar and never replaces an existing nonzero tick", async () => {
+it("targets orderbookV2 and never replaces an existing nonzero tick", async () => {
   const adapter = adapterFor("orderbook-token-constraints")
-  assert.equal(adapter.contract, "bazaar")
-  assert.notEqual(deployment.contracts.bazaar.address, deployment.contracts.orderbookV2.address)
+  assert.equal(adapter.contract, "orderbookV2")
+  assert.ok(!("bazaar" in deployment.contracts))
   const [missing, edited, blocked, disabled, unchanged] = allOrderBookTokenIdInfos
   const records = new Map(allOrderBookTokenIdInfos.map((info) => [info.tokenId, info]))
   records.delete(missing.tokenId)
   records.set(edited.tokenId, {...edited, minQuantity: (BigInt(edited.minQuantity) + 1n).toString()})
   records.set(blocked.tokenId, {...blocked, tick: (BigInt(blocked.tick) + 1n).toString()})
   records.set(disabled.tokenId, {...disabled, tick: "0"})
-  const {ctx, calls} = fixture("bazaar", bookInterface, (method, [id]) => {
+  const {ctx, calls} = fixture("orderbookV2", bookInterface, (method, [id]) => {
     assert.equal(method, "getTokenIdInfo")
     return records.get(id) ?? [0, 0]
   })

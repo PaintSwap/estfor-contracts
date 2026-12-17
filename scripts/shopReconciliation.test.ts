@@ -7,6 +7,7 @@ import {Contract, ContractFactory, Interface, JsonRpcProvider, toBeHex} from "et
 import {getShopData} from "./data/shop"
 import type {DeploymentRegistry} from "./deploymentRegistry"
 import {loadDeploymentRegistry} from "./deploymentRegistry"
+import {waitForAnvilTransaction} from "./deploymentSimulation"
 import {toRpcTransaction} from "./reconciliation"
 import type {ShopRecord} from "./shopReconciliation"
 import {
@@ -224,7 +225,7 @@ describe("Shop reconciliation", function () {
         const transaction = toRpcTransaction(operation)
         await forkProvider.call(transaction)
         const transactionHash = await forkProvider.send("eth_sendTransaction", [transaction])
-        await forkProvider.waitForTransaction(transactionHash)
+        assert.equal((await waitForAnvilTransaction(forkProvider, transactionHash)).status, 1, operation.id)
       }
       await verifyShopPostconditions(forkProvider, plan)
     } finally {
@@ -234,13 +235,13 @@ describe("Shop reconciliation", function () {
 
     const first = plan.operations[0]
     const firstTransactionHash = await provider.send("eth_sendTransaction", [toRpcTransaction(first)])
-    await provider.waitForTransaction(firstTransactionHash)
+    assert.equal((await waitForAnvilTransaction(provider, firstTransactionHash)).status, 1, first.id)
     const remainder = await buildShopPlan(provider, deployment, await currentBlock(provider))
     assert.ok(remainder.operations.length < plan.operations.length)
     assert.ok(!remainder.operations.some(({id}) => id === first.id))
     for (const operation of remainder.operations) {
       const transactionHash = await provider.send("eth_sendTransaction", [toRpcTransaction(operation)])
-      await provider.waitForTransaction(transactionHash)
+      assert.equal((await waitForAnvilTransaction(provider, transactionHash)).status, 1, operation.id)
     }
     const empty = await buildShopPlan(provider, deployment, await currentBlock(provider))
     assert.equal(empty.operations.length, 0)

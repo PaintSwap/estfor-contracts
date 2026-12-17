@@ -173,6 +173,22 @@ describe("canonical item definitions", () => {
     )
   })
 
+  it("plans replacements both to and from NONE", async () => {
+    const unequipped = allItems.find((item) => item.equipPosition === EquipPosition.NONE)!
+    const head = allItems.find((item) => item.equipPosition === EquipPosition.HEAD)!
+    const ctx = context(
+      new Map([
+        [unequipped.tokenId, itemRecord(unequipped, {equipPosition: EquipPosition.HEAD})],
+        [head.tokenId, itemRecord(head, {equipPosition: EquipPosition.NONE})],
+      ])
+    )
+    const {desired, current} = await adapter.read(ctx)
+    for (const item of [unequipped, head]) {
+      const id = item.tokenId
+      assertCall(adapter, ctx, itemAbi, change(id, current[id], desired[id]), "replaceItems", [[item]])
+    }
+  })
+
   it("still blocks incompatible equipment position changes", async () => {
     const item = allItems[0]
     const ctx = context(new Map([[item.tokenId, itemRecord(item, {equipPosition: EquipPosition.RIGHT_HAND})]]))

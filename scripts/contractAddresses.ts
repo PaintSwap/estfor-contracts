@@ -54,7 +54,6 @@ export const COMBATANTS_HELPER_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT,
 export const PET_NFT_LIBRARY_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "petNFTLibrary")
 export const PET_NFT_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "petNFT")
 export const PASSIVE_ACTIONS_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "passiveActions")
-export const BAZAAR_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "bazaar")
 export const PVP_BATTLEGROUND_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "pvpBattleground")
 export const RAIDS_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "raids")
 export const ACTIVITY_POINTS_ADDRESS = getContractAddress(SELECTED_DEPLOYMENT, "activityPoints")

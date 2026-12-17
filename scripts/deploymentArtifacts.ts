@@ -90,7 +90,6 @@ export const ARTIFACT_CONTRACT_NAMES: Record<ContractName, string> = {
   adminAccess: "AdminAccess",
   itemNFTLibrary: "ItemNFTLibrary",
   itemNFT: "ItemNFT",
-  bazaar: "OrderBook",
   estforLibrary: "EstforLibrary",
   playerNFT: "PlayerNFT",
   quests: "Quests",

@@ -12,7 +12,6 @@ import {EstforLibrary} from "../EstforLibrary.sol";
 // solhint-disable-next-line no-global-import
 import "../globals/all.sol";
 
-/// @custom:oz-upgrades-from WorldActionsV1
 contract WorldActionsV2 is UUPSUpgradeable, OwnableUpgradeable, IWorldActions {
   using SkillLibrary for uint8;
   using SkillLibrary for Skill;

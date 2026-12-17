@@ -15,6 +15,7 @@ import {
 } from "./deploymentArtifacts"
 import type {ContractKind, ContractName, DeploymentRegistry} from "./deploymentRegistry"
 import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
+import {validateDeployedStorage} from "./deploymentStorage"
 import {codeSizeLimitArguments} from "./reconciliation"
 import {assertProposerFunding, proposerFundingArguments} from "./deploymentFunding"
 import type {ProposerFunding} from "./deploymentFunding"
@@ -89,11 +90,14 @@ export interface CandidateDeploymentJournal {
   receipt: {blockNumber: number; blockHash: string; status: number; gasUsed: string} | null
 }
 
-const validationCache = new Map<string, {status: "passed"; outputHash: string; output: string}>()
+const archiveValidations = new Map<string, string>()
 
 class UpgradeValidationError extends Error {
-  constructor(readonly output: string) {
-    super("OpenZeppelin upgrade validation failed; add and validate the required archived reference contract")
+  constructor(
+    readonly output: string,
+    message = "OpenZeppelin upgrade validation failed; check the archived reference"
+  ) {
+    super(message)
   }
 }
 
@@ -101,20 +105,39 @@ function sha256(value: string | Buffer): string {
   return `0x${createHash("sha256").update(value).digest("hex")}`
 }
 
-function validateUpgrade(fullyQualifiedName: string): {status: "passed"; outputHash: string; output: string} {
-  const cached = validationCache.get(fullyQualifiedName)
-  if (cached) return cached
-  const validation = spawnSync("bash", ["scripts/validate-foundry-upgrade.sh", fullyQualifiedName], {
-    cwd: resolve(__dirname, ".."),
-    encoding: "utf8",
-  })
-  const output = validation.stdout + validation.stderr
-  if (validation.error || validation.status !== 0) {
-    throw new UpgradeValidationError(output)
+function validateUpgrade(
+  chainId: number,
+  contract: UpgradeInventoryInput,
+  creation: ReturnType<typeof loadImplementationCreationCode>,
+  constructorData: string
+) {
+  const key = `${creation.fullyQualifiedName}:${creation.codeHash}`
+  let archive = archiveValidations.get(key)
+  if (!archive) {
+    const validation = spawnSync("bash", ["scripts/validate-foundry-upgrade.sh", creation.fullyQualifiedName], {
+      cwd: resolve(__dirname, ".."),
+      encoding: "utf8",
+    })
+    archive = validation.stdout + validation.stderr
+    if (validation.error || validation.status !== 0) throw new UpgradeValidationError(archive)
+    archiveValidations.set(key, archive)
   }
-  const result = {status: "passed" as const, outputHash: sha256(output), output}
-  validationCache.set(fullyQualifiedName, result)
-  return result
+  try {
+    const storage = validateDeployedStorage(chainId, contract.implementationAddress, {
+      contractName: contract.name,
+      fullyQualifiedName: creation.fullyQualifiedName,
+      creationCodeHash: creation.codeHash,
+      constructorData,
+    })
+    const output = `${archive}\n${storage}`
+    return {status: "passed" as const, outputHash: sha256(output), output}
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    throw new UpgradeValidationError(
+      reason,
+      `Storage validation failed for ${contract.implementationAddress}: ${reason}`
+    )
+  }
 }
 
 function requiresUpgrade(classification: BytecodeClassification): boolean {
@@ -428,7 +451,9 @@ export async function buildUpgradePlan(
       }
       const creation = artifacts.loadCreationCode(contract.name, constructorData)
       assertAlignedLibraries(creation)
-      const validation = (options.validate ?? validateUpgrade)(creation.fullyQualifiedName)
+      const validation = options.validate
+        ? options.validate(creation.fullyQualifiedName)
+        : validateUpgrade(deployment.chainId, contract, creation, constructorData)
       const {reusable, nonce, candidateAddress} = allocateCandidate(contract.name)
       let status: UpgradeCandidate["status"] = "planned"
       if (reusable) {

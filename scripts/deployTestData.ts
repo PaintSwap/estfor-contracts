@@ -7,7 +7,7 @@ import {
   SHOP_ADDRESS,
   CLANS_ADDRESS,
   BANK_FACTORY_ADDRESS,
-  BAZAAR_ADDRESS,
+  ORDERBOOK_V2_ADDRESS,
   QUESTS_ADDRESS,
   BANK_ADDRESS,
 } from "./contractAddresses"
@@ -34,7 +34,7 @@ async function main() {
   const clans = (await ethers.getContractAt("Clans", CLANS_ADDRESS)) as unknown as Clans
   const bankFactory = (await ethers.getContractAt("BankFactory", BANK_FACTORY_ADDRESS)) as unknown as BankFactory
   const minItemQuantityBeforeSellsAllowed = 500n
-  const orderBook = (await ethers.getContractAt("OrderBook", BAZAAR_ADDRESS)) as unknown as OrderBook
+  const orderBook = (await ethers.getContractAt("OrderBook", ORDERBOOK_V2_ADDRESS)) as unknown as OrderBook
   const quests = (await ethers.getContractAt("Quests", QUESTS_ADDRESS)) as unknown as Quests
   const bank = (await ethers.getContractAt("Bank", BANK_ADDRESS)) as unknown as Bank
   const startClanId = 30_000

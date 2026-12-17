@@ -1,7 +1,8 @@
 import {createHash} from "crypto"
 import {execFileSync} from "child_process"
-import {readFileSync} from "fs"
+import {existsSync, readFileSync} from "fs"
 import {resolve} from "path"
+import {layoutFile} from "./deploymentStorage"
 import {getAddress, Interface, JsonRpcProvider, keccak256, zeroPadValue} from "ethers"
 import {ArtifactFingerprint, BytecodeComparison, loadArtifactFingerprint} from "./deploymentArtifacts"
 import {compareDeploymentRuntime} from "./bridgeIdentity"
@@ -119,7 +120,7 @@ export interface DeploymentPlanOptions extends ShopPlanOptions, UpgradePlanOptio
 
 interface LegacyManifest {
   proxies?: Array<{address?: string}>
-  impls?: Record<string, {address?: string}>
+  impls?: Record<string, {address: string; allAddresses?: string[]}>
 }
 
 const releaseDomains = ["promotions", "global-events", "shop-supporter-packs"]
@@ -211,7 +212,7 @@ async function inventoryImplementation(
   const artifact = loadArtifactFingerprint(name)
   const comparison = compareDeploymentRuntime(name, code, address, artifact, deployment)
   const implementationFound = manifestImplementations.has(address.toLowerCase())
-  if (!implementationFound)
+  if (!implementationFound && !existsSync(layoutFile(deployment.chainId, address)))
     findings.push({
       severity: "warning",
       code: "IMPLEMENTATION_NOT_IN_LEGACY_MANIFEST",
@@ -362,7 +363,9 @@ export async function buildDeploymentPlan(
     (manifest.proxies ?? []).flatMap(({address}) => (address ? [address.toLowerCase()] : []))
   )
   const manifestImplementations = new Set(
-    Object.values(manifest.impls ?? {}).flatMap(({address}) => (address ? [address.toLowerCase()] : []))
+    Object.values(manifest.impls ?? {}).flatMap(({address, allAddresses}) =>
+      [address, ...(allAddresses ?? [])].map((value) => value.toLowerCase())
+    )
   )
   const findings: Finding[] = []
 
