@@ -124,26 +124,30 @@ export const itemAdapters: GameDataAdapter[] = [
     scope: "All uint16 item definitions and raw token URIs; excludes balances, supply, and first-mint state",
     async read(ctx) {
       const ids = await ctx.scan("itemNFT", "getItemTokenIds", [], UINT16_END)
-      const current = await ctx.map(ids, async (id) => {
-        const [item, metadataURI] = await Promise.all([
-          ctx.read("itemNFT", "getItem", [id]),
-          ctx.read("itemNFT", "getTokenURI", [id]),
+      const current: Record<string, string> = {}
+      for (let start = 0; start < ids.length; start += 32) {
+        const page = ids.slice(start, start + 32)
+        const [items, uris] = await Promise.all([
+          ctx.read("itemNFT", "getItems", [page]),
+          Promise.all(page.map((id) => ctx.read("itemNFT", "getTokenURI", [id]))),
         ])
-        const packedData = Number(item.packedData)
-        return [
-          id,
-          canonicalValue({
+        if (items.length !== page.length)
+          throw new Error(`getItems returned ${items.length} items for ${page.length} IDs`)
+        for (const [index, id] of page.entries()) {
+          const item = items[index]
+          const packedData = Number(item.packedData)
+          current[id] = canonicalValue({
             ...itemFields(item),
             combatStats: combatStats(item),
             isFullModeOnly: (packedData & FULL_MODE) !== 0,
             isAvailable: (packedData & AVAILABLE) !== 0,
-            metadataURI,
-          }),
-        ] as const
-      })
+            metadataURI: uris[index],
+          })
+        }
+      }
       return {
         desired: Object.fromEntries(allItems.map((item) => [item.tokenId, canonicalValue(desiredItem(item))])),
-        current: Object.fromEntries(current),
+        current,
       }
     },
     mutation(change) {

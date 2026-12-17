@@ -143,6 +143,36 @@ describe("game-data plan safety", () => {
     assert.equal(plan.operations.length, 0)
     assert.match(plan.blockedReasons.join(";"), /tick is immutable/)
   })
+  it("checks unindexed repository pets and sparse indexed IDs without scanning or claiming completeness", async () => {
+    const pets = gameDataAdapters(loadDeploymentRegistry("sonic-beta")).find((a) => a.domain === "base-pets")!
+    const reader = gameDataContext({call: async () => "0x"}, "target", 1, loadContractInterface("petNFT"))
+    const [legacy, missing] = pets.desired(reader)
+    const high = "16777215"
+    let reads = 0
+    reader.call = async (fn, args = []) => {
+      reads++
+      if (fn === "discoveryStatus") return 0n
+      if (fn === "getBasePetCount") return 1n
+      if (fn === "getKnownBasePetIds") return [BigInt(high)]
+      assert.equal(fn, "getBasePetMetadataBatch")
+      return (args[0] as string[]).map((id) =>
+        id === high || id === legacy.key ? legacy.value.getBasePetMetadata : {}
+      )
+    }
+    const snapshot = await pets.read(reader)
+    assert.ok(reads < 20)
+    const plan = diffGameData(pets, reader, "target", "caller", snapshot)
+    assert.equal(plan.completeness, "incomplete")
+    assert.deepEqual(plan.changes.noOp, [legacy.key])
+    assert.ok(plan.changes.add.includes(missing.key))
+    assert.deepEqual(plan.changes.remove, [high])
+    assert.match(plan.blockedReasons.join(";"), /removal requires complete discovery/)
+    const call = reader.call
+    reader.call = async (fn, args) => (fn === "getBasePetMetadataBatch" ? [] : call(fn, args))
+    await assert.rejects(pets.read(reader), /Incomplete base pet metadata page/)
+    reader.index = async () => []
+    await assert.rejects(pets.read(reader), /Invalid base pet index/)
+  })
   it("pins every page and reads both sides of the 1024-key boundary", async () => {
     const pageABI = new Interface(["function ids(uint256 start,uint256 end) view returns (uint256[])"])
     const ranges: bigint[][] = []

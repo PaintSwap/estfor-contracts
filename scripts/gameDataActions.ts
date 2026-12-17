@@ -180,8 +180,10 @@ const worldActionAdapter: GameDataAdapter = {
   async read(ctx) {
     const ids = await ctx.scan("worldActions", "getActionIds", [], UINT16_END)
     const current = await ctx.map(ids, async (id) => {
-      const info = await ctx.read("worldActions", "getActionInfo", [id])
-      const rewards = await ctx.read("worldActions", "getActionRewards", [id])
+      const [info, rewards] = await Promise.all([
+        ctx.read("worldActions", "getActionInfo", [id]),
+        ctx.read("worldActions", "getActionRewards", [id]),
+      ])
       const stats =
         Number(info.skill) === Skill.COMBAT ? await ctx.read("worldActions", "getCombatStats", [id]) : undefined
       return [String(id), encodeWorldAction(info, rewards, stats)] as const
@@ -338,8 +340,10 @@ const passiveActionAdapter: GameDataAdapter = {
   async read(ctx) {
     const ids = await ctx.scan("passiveActions", "getActionIds", [], UINT16_END)
     const current = await ctx.map(ids, async (id) => {
-      const state = await ctx.read("passiveActions", "getAction", [id])
-      const rewards = await ctx.read("passiveActions", "getActionRewards", [id])
+      const [state, rewards] = await Promise.all([
+        ctx.read("passiveActions", "getAction", [id]),
+        ctx.read("passiveActions", "getActionRewards", [id]),
+      ])
       return [
         String(id),
         coder.encode(passiveState, [

@@ -24,6 +24,13 @@ interface IReconciliationDiscovery {
   function attestLegacyDiscovery(bytes32 evidenceHash) external;
 }
 
+interface IBasePetDiscovery is IReconciliationDiscovery {
+  /// @notice Read index positions [start, end), not base pet ID ranges.
+  function getKnownBasePetIds(uint256 start, uint256 end) external view returns (uint24[] memory);
+  function getBasePetCount() external view returns (uint256);
+  function registerLegacyBasePetIds(uint24[] calldata ids) external;
+}
+
 interface IAvatarDiscovery is IReconciliationDiscovery {
   /// @notice Read index positions [start, end), not avatar ID ranges. Maximum page size is 1,024.
   /// @dev Pin all pages and the status to one block. Order can change on removal.

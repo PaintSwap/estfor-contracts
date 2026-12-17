@@ -9,6 +9,9 @@ import {IERC2981} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
 
 import {IPetNFT} from "../contracts/interfaces/IPetNFT.sol";
 import {IPetNFTGameData} from "../contracts/interfaces/IGameData.sol";
+import {IBasePetDiscovery, IReconciliationDiscovery, DiscoveryStatus} from "../contracts/interfaces/IReconciliationDiscovery.sol";
+import {IUUPSUpgradeable} from "../contracts/interfaces/IUUPSUpgradeable.sol";
+import {IOwnable} from "../contracts/interfaces/IOwnable.sol";
 import {IERC1155Supply} from "../contracts/interfaces/IERC1155Supply.sol";
 import {IBrushToken} from "../contracts/interfaces/external/IBrushToken.sol";
 import {Skill} from "../contracts/globals/misc.sol";
@@ -55,6 +58,53 @@ contract PetNFTTest is FullGameStack {
     uint256 maxLength = reader.MAX_STATE_READ_LENGTH();
     vm.expectRevert(IPetNFTGameData.InvalidStateReadRange.selector);
     reader.getBasePetIds(0, maxLength + 1);
+  }
+
+  function testBasePetIndexAndBatchPreserveSparseIdsAndOrder() public {
+    IBasePetDiscovery index = IBasePetDiscovery(address(petNFT));
+    assertEq(uint256(index.discoveryStatus()), uint256(DiscoveryStatus.Complete));
+    _addPet(_pet());
+    IPetNFT.BasePetInput memory input = _pet();
+    input.baseId = type(uint24).max;
+    _addPet(input);
+    input.description = "edited";
+    _editPet(input);
+    assertEq(index.getBasePetCount(), 2);
+    assertEq(index.getKnownBasePetIds(1, 2)[0], type(uint24).max);
+    vm.expectRevert(IReconciliationDiscovery.InvalidDiscoveryRange.selector);
+    index.getKnownBasePetIds(0, 3);
+    uint24[] memory ids = new uint24[](3);
+    ids[0] = input.baseId;
+    ids[2] = BASE_ID;
+    BasePetMetadata[] memory records = IPetNFTGameData(address(petNFT)).getBasePetMetadataBatch(ids);
+    assertEq(records[0].description, "edited");
+    assertEq(uint256(records[1].skillEnhancement1), uint256(Skill.NONE));
+    assertEq(records[2].tier, 2);
+  }
+
+  function testLegacyBasePetRegistrationChecksExistenceAndPreservesMetadata() public {
+    IPetNFT legacy = _deployIPetNFT(true, "contracts/old/PetNFTV3.sol:PetNFTV3");
+    _addPet(legacy, _pet());
+    IPetNFTGameData reader = IPetNFTGameData(address(legacy));
+    bytes32 beforeHash = keccak256(abi.encode(reader.getBasePetMetadata(BASE_ID)));
+    IUUPSUpgradeable(address(legacy)).upgradeToAndCall(_deployArtifact("contracts/PetNFT.sol:PetNFT"), "");
+    IBasePetDiscovery index = IBasePetDiscovery(address(legacy));
+    assertEq(index.getBasePetCount(), 0);
+    vm.prank(FRANK);
+    vm.expectRevert(abi.encodeWithSelector(IOwnable.OwnableUnauthorizedAccount.selector, FRANK));
+    index.registerLegacyBasePetIds(_uint24s(BASE_ID));
+    vm.expectRevert(IPetNFT.PetDoesNotExist.selector);
+    index.registerLegacyBasePetIds(_uint24s(BASE_ID + 1));
+    index.registerLegacyBasePetIds(_uint24s(BASE_ID));
+    index.registerLegacyBasePetIds(_uint24s(BASE_ID));
+    assertEq(index.getBasePetCount(), 1);
+    assertEq(index.getKnownBasePetIds(0, 1)[0], BASE_ID);
+    assertEq(keccak256(abi.encode(reader.getBasePetMetadata(BASE_ID))), beforeHash);
+    assertEq(uint256(index.discoveryStatus()), uint256(DiscoveryStatus.Incomplete));
+    vm.expectRevert(IReconciliationDiscovery.InvalidDiscoveryAttestation.selector);
+    index.attestLegacyDiscovery(bytes32(0));
+    index.attestLegacyDiscovery(beforeHash);
+    assertEq(uint256(index.discoveryStatus()), uint256(DiscoveryStatus.LegacyAttested));
   }
 
   function testURI() public {
@@ -372,7 +422,11 @@ contract PetNFTTest is FullGameStack {
   }
 
   function _deployIPetNFT(bool beta) private returns (IPetNFT target) {
-    IPetNFT implementation = IPetNFT(_deployArtifact("contracts/PetNFT.sol:PetNFT"));
+    return _deployIPetNFT(beta, "contracts/PetNFT.sol:PetNFT");
+  }
+
+  function _deployIPetNFT(bool beta, string memory artifact) private returns (IPetNFT target) {
+    IPetNFT implementation = IPetNFT(_deployArtifact(artifact));
     target = IPetNFT(
       _deployUUPS(
         address(implementation),

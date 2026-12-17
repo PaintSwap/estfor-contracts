@@ -6,6 +6,7 @@ import type {DeploymentPlan} from "./deploymentInventory"
 import type {DeploymentRegistry} from "./deploymentRegistry"
 import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
 import {codeSizeLimitArguments, toRpcTransaction} from "./reconciliation"
+import {forkOverrides, reconciliationReader} from "./reconciliationReader"
 import {gameDataContext} from "./gameDataAdapter"
 import {syncAdaptersFor, verifyGameData} from "./gameDataReconciliation"
 import {verifyShopPostconditions} from "./shopReconciliation"
@@ -47,7 +48,8 @@ async function freePort(): Promise<number> {
 }
 
 async function waitForAnvil(provider: JsonRpcProvider, child: ChildProcess): Promise<void> {
-  for (let attempt = 0; attempt < 100; attempt++) {
+  const deadline = Date.now() + 60_000
+  while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`Anvil exited before simulation started (status ${child.exitCode})`)
     try {
       await provider.getBlockNumber()
@@ -110,6 +112,8 @@ export async function simulateDeploymentPlan(
     String(plan.observationBlock.number),
     "--chain-id",
     String(plan.chainId),
+    "--accounts",
+    "0",
     "--port",
     String(port),
     "--silent",
@@ -122,6 +126,7 @@ export async function simulateDeploymentPlan(
     staticNetwork: true,
     cacheTimeout: -1,
   })
+  const upstream = new JsonRpcProvider(rpcUrl, plan.chainId, {staticNetwork: true})
   try {
     onProgress?.(`Starting pinned Anvil fork at block ${plan.observationBlock.number}`)
     await waitForAnvil(provider, child)
@@ -221,20 +226,20 @@ export async function simulateDeploymentPlan(
     const wiringFailures = await verifyDeploymentWiring(provider, deployment)
     if (wiringFailures.length !== 0) throw new Error(`Wiring postcondition failed: ${wiringFailures.join("; ")}`)
     postconditionsVerified += 6
-    if (plan.shop.readStatus === "available") {
-      onProgress?.("Verifying shop postconditions (64 RPC pages)")
-      await verifyShopPostconditions(provider, plan.shop, onProgress)
-      postconditionsVerified += plan.shop.desired.length
-    } else {
-      onProgress?.("Shop postconditions remain deferred until the getter upgrade executes")
-    }
-    if (plan.gameData) {
-      onProgress?.("Verifying game-data postconditions at one block")
-      const blockTag = Number(await provider.send("eth_blockNumber", []))
+    if (plan.shop.readStatus === "available" || plan.gameData.domains.some(({status}) => status === "available")) {
+      onProgress?.("Verifying Shop and game data against the pinned block with simulated writes")
+      const shop = plan.upgrades.candidates.find(({contractName}) => contractName === "shop")
+      const overrides = await forkOverrides(provider, shop?.candidateAddress)
+      const reader = reconciliationReader(upstream, plan.observationBlock, overrides)
+      const blockTag = plan.observationBlock.number
+      if (plan.shop.readStatus === "available") {
+        await verifyShopPostconditions(reader, plan.shop, blockTag, onProgress)
+        postconditionsVerified += plan.shop.desired.length
+      }
       postconditionsVerified += await verifyGameData(
-        gameDataContext(provider, deployment, blockTag),
+        gameDataContext(reader, deployment, blockTag),
         plan.gameData,
-        syncAdaptersFor(provider, deployment, blockTag)
+        syncAdaptersFor(reader, deployment, blockTag)
       )
     }
     onProgress?.(`Simulation verified ${postconditionsVerified} postconditions`)
@@ -249,6 +254,7 @@ export async function simulateDeploymentPlan(
     if (child.exitCode !== null && stderr.trim()) throw new Error(`Anvil simulation failed: ${stderr.trim()}`)
     throw error
   } finally {
+    upstream.destroy()
     provider.destroy()
     child.kill("SIGTERM")
   }

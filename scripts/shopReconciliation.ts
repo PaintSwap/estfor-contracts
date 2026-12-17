@@ -88,7 +88,7 @@ function desiredRecords(data: ShopData): ShopRecord[] {
 }
 
 async function readRecords(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   address: string,
   blockTag: number,
   onProgress?: (message: string) => void
@@ -104,6 +104,7 @@ async function readRecords(
         provider.call({
           to: address,
           data: shopInterface.encodeFunctionData("getShopItemStates", [start, start + pageSize]),
+          customData: "getShopItemStates",
           blockTag,
         })
       )
@@ -119,7 +120,7 @@ async function readRecords(
 }
 
 export async function readCurrentShop(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   deployment: DeploymentRegistry,
   blockTag: number,
   onProgress?: (message: string) => void
@@ -323,7 +324,7 @@ export function deferShopPlanForUpgrade(deployment: DeploymentRegistry, options:
 }
 
 export async function buildShopPlan(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   deployment: DeploymentRegistry,
   blockTag: number,
   options: ShopPlanOptions = {}
@@ -334,12 +335,12 @@ export async function buildShopPlan(
 }
 
 export async function verifyShopPostconditions(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   plan: ShopPlan,
+  blockTag: number,
   onProgress?: (message: string) => void
 ): Promise<void> {
   if (plan.readStatus === "deferred-for-upgrade") return
-  const blockTag = Number(await provider.send("eth_blockNumber", []))
   const actual = await readRecords(provider, plan.target, blockTag, onProgress)
   const expected = plan.desired.filter(({price, unsellable}) => price !== "0" || unsellable)
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("Shop simulation postconditions failed")

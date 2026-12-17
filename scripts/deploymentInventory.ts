@@ -23,11 +23,12 @@ import {
   UUPS_PROXIABLE_UUID,
   addressFromStorage,
 } from "./deploymentSlots"
-import {DEFAULT_SAFE_BATCH_LIMITS} from "./reconciliation"
+import {DEFAULT_SAFE_BATCH_LIMITS, mapConcurrent} from "./reconciliation"
 import type {ReconciliationOperation} from "./reconciliation"
 import {buildUpgradePlan} from "./upgradeReconciliation"
 import type {UpgradeCandidate, UpgradePlan, UpgradePlanOptions} from "./upgradeReconciliation"
 import {verifyDeploymentWiring} from "./deploymentWiring"
+import {reconciliationReader} from "./reconciliationReader"
 import {gameDataContext} from "./gameDataAdapter"
 import {buildGameDataPlan, DEFAULT_GAME_DATA_LIMITS, syncAdaptersFor, type GameDataPlan} from "./gameDataReconciliation"
 import {DEPLOYMENT_GAS_MULTIPLIER} from "./deploymentFunding"
@@ -397,30 +398,31 @@ export async function buildDeploymentPlan(
       )
     )
   )
-  const contracts: ContractInventory[] = []
-  for (const [index, name] of CONTRACT_NAMES.entries()) {
+  const inventory = await mapConcurrent(CONTRACT_NAMES, 8, async (name, index) => {
     options.onProgress?.(`Inventorying contract ${name} (${index + 1}/${CONTRACT_NAMES.length})`)
-    contracts.push(
-      await inventoryContract(
-        provider,
-        deployment,
-        name,
-        block.number,
-        manifestProxies,
-        manifestImplementations,
-        findings,
-        playersImplementations.get(name)
-      )
+    const issues: Finding[] = []
+    const contract = await inventoryContract(
+      provider,
+      deployment,
+      name,
+      block.number,
+      manifestProxies,
+      manifestImplementations,
+      issues,
+      playersImplementations.get(name)
     )
-  }
-  const externals = []
-  for (const [index, name] of EXTERNAL_NAMES.entries()) {
+    return {contract, issues}
+  })
+  const contracts = inventory.map(({contract}) => contract)
+  findings.push(...inventory.flatMap(({issues}) => issues))
+  const externals = await mapConcurrent(EXTERNAL_NAMES, 8, async (name, index) => {
     options.onProgress?.(`Inventorying external ${name} (${index + 1}/${EXTERNAL_NAMES.length})`)
     const address = getAddress(deployment.externals[name])
-    const code = await provider.getCode(address, block.number)
-    if (code === "0x")
+    return {name, ...codeInventory(address, await provider.getCode(address, block.number))}
+  })
+  for (const {name, address, codeSize} of externals) {
+    if (codeSize === 0)
       findings.push({severity: "error", code: "EXTERNAL_NO_CODE", subject: name, message: `No code at ${address}`})
-    externals.push({name, ...codeInventory(address, code)})
   }
   options.onProgress?.("Building upgrade plan")
   const upgrades = await buildUpgradePlan(
@@ -459,10 +461,11 @@ export async function buildDeploymentPlan(
   const shopImplementationCode = shopInventory?.implementation
     ? await provider.getCode(shopInventory.implementation.address, block.number)
     : "0x"
+  const reader = reconciliationReader(provider, {number: block.number, hash: block.hash})
   const shop =
     shopUpgrade && !hasShopStateGetter(shopImplementationCode)
       ? deferShopPlanForUpgrade(deployment, options)
-      : await buildShopPlan(provider, deployment, block.number, options)
+      : await buildShopPlan(reader, deployment, block.number, options)
   if (shopUpgrade) {
     for (const operation of shop.operations) operation.dependencies.push(shopUpgrade.id)
   }
@@ -470,7 +473,7 @@ export async function buildDeploymentPlan(
     findings.push({severity: "error", code: "SHOP_CHANGE_BLOCKED", subject: "shop", message: reason})
   }
   const gameData = await buildGameDataPlan(
-    gameDataContext(provider, deployment, block.number),
+    gameDataContext(reader, deployment, block.number),
     upgrades.operations.length > 0 || upgrades.candidates.length > 0 || upgrades.blockedReasons.length > 0,
     {
       allowRemovals: options.allowRemovals ?? false,
@@ -478,7 +481,7 @@ export async function buildDeploymentPlan(
       maxRemovals: options.maxGameDataRemovals ?? DEFAULT_GAME_DATA_LIMITS.maxRemovals,
     },
     options.onProgress,
-    syncAdaptersFor(provider, deployment, block.number)
+    syncAdaptersFor(reader, deployment, block.number)
   )
   for (const message of gameData.blockedReasons)
     findings.push({severity: "error", code: "GAME_DATA_BLOCKED", subject: "game-data", message})

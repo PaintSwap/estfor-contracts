@@ -1,7 +1,7 @@
 import {mkdir, rename, writeFile} from "node:fs/promises"
 import {dirname, join, resolve} from "node:path"
 
-import {AbiCoder, FetchRequest, isHexString, JsonRpcProvider, toQuantity} from "ethers"
+import {AbiCoder, isHexString, JsonRpcProvider, toQuantity} from "ethers"
 import {loadDeploymentRegistry, type DeploymentRegistry} from "./deploymentRegistry"
 import {
   gameDataContext,
@@ -12,6 +12,7 @@ import {
 } from "./gameDataAdapter"
 import {adaptersFor, diffGameData} from "./gameDataReconciliation"
 import {observeReleaseDomain} from "./releaseObservations"
+import {withReconciliationRpc} from "./reconciliationRpc"
 
 const releaseDomains = new Set(["promotions", "global-events", "shop-supporter-packs"])
 
@@ -252,7 +253,7 @@ export interface GameDataDiffArgs {
   output: string
 }
 
-async function diagnoseGameData(args: GameDataDiffArgs): Promise<0 | 1> {
+async function diagnoseGameData(args: GameDataDiffArgs, rpcUrl: string): Promise<0 | 1> {
   const {deployment: deploymentId, domains, block, output} = args
   if (
     [deploymentId, domains, block, output].some((value) => !value || value.startsWith("--")) ||
@@ -260,14 +261,9 @@ async function diagnoseGameData(args: GameDataDiffArgs): Promise<0 | 1> {
   ) {
     throw new DiagnosticError(usage)
   }
-  const rpcUrl = process.env.RPC_URL
-  if (!rpcUrl) throw new DiagnosticError("Set RPC_URL to a read-only RPC endpoint")
   const deployment = loadDeploymentRegistry(deploymentId)
-  const request = new FetchRequest(rpcUrl)
-  // Cold remote-backed forks can spend more than 30 seconds reading the clan tier ID mapping in one call.
-  request.timeout = 120_000
   // writeGameDataDiff verifies the actual RPC identity independently before using this network.
-  const provider = new JsonRpcProvider(request, deployment.chainId, {staticNetwork: true, cacheTimeout: -1})
+  const provider = new JsonRpcProvider(rpcUrl, deployment.chainId, {staticNetwork: true, cacheTimeout: -1})
   try {
     const summary = await writeGameDataDiff({
       provider,
@@ -289,7 +285,9 @@ async function diagnoseGameData(args: GameDataDiffArgs): Promise<0 | 1> {
 
 export async function runGameDataDiff(args: GameDataDiffArgs): Promise<0 | 1> {
   try {
-    return await diagnoseGameData(args)
+    const upstream = process.env.RPC_URL
+    if (!upstream) throw new DiagnosticError("Set RPC_URL to a read-only RPC endpoint")
+    return await withReconciliationRpc(upstream, (url) => diagnoseGameData(args, url))
   } catch (error) {
     console.error(safeMessage(error))
     return 1

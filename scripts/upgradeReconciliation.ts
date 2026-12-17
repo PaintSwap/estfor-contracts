@@ -15,7 +15,7 @@ import {
 } from "./deploymentArtifacts"
 import type {ContractKind, ContractName, DeploymentRegistry} from "./deploymentRegistry"
 import {EIP1967_IMPLEMENTATION_SLOT, PLAYERS_IMPLEMENTATIONS, addressFromStorage} from "./deploymentSlots"
-import {validateDeployedStorage} from "./deploymentStorage"
+import {validateArchive, validateDeployedStorage} from "./deploymentStorage"
 import {codeSizeLimitArguments} from "./reconciliation"
 import {assertProposerFunding, proposerFundingArguments} from "./deploymentFunding"
 import type {ProposerFunding} from "./deploymentFunding"
@@ -90,8 +90,6 @@ export interface CandidateDeploymentJournal {
   receipt: {blockNumber: number; blockHash: string; status: number; gasUsed: string} | null
 }
 
-const archiveValidations = new Map<string, string>()
-
 class UpgradeValidationError extends Error {
   constructor(
     readonly output: string,
@@ -111,16 +109,11 @@ function validateUpgrade(
   creation: ReturnType<typeof loadImplementationCreationCode>,
   constructorData: string
 ) {
-  const key = `${creation.fullyQualifiedName}:${creation.codeHash}`
-  let archive = archiveValidations.get(key)
-  if (!archive) {
-    const validation = spawnSync("bash", ["scripts/validate-foundry-upgrade.sh", creation.fullyQualifiedName], {
-      cwd: resolve(__dirname, ".."),
-      encoding: "utf8",
-    })
-    archive = validation.stdout + validation.stderr
-    if (validation.error || validation.status !== 0) throw new UpgradeValidationError(archive)
-    archiveValidations.set(key, archive)
+  let archive: string
+  try {
+    archive = validateArchive(creation.fullyQualifiedName)
+  } catch (error) {
+    throw new UpgradeValidationError(error instanceof Error ? error.message : String(error))
   }
   try {
     const storage = validateDeployedStorage(chainId, contract.implementationAddress, {

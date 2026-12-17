@@ -22,7 +22,8 @@ import {
   type GameDataSnapshot,
 } from "./gameDataAdapter"
 import type {DeploymentRegistry} from "./deploymentRegistry"
-import type {ReconciliationOperation} from "./reconciliation"
+import {mapConcurrent, type ReconciliationOperation} from "./reconciliation"
+import {ConfigurationReadError} from "./reconciliationReader"
 
 // Release records require explicit deployment-scoped intent. Never replay historical release scripts.
 export const managedAdminManifests: readonly ManagedAdminManifest[] = [sonicBetaReleases]
@@ -41,6 +42,7 @@ export function adaptersFor(deployment: DeploymentRegistry): GameDataAdapter[] {
   ]
 }
 
+const concurrentDomains = 3
 type SyncSnapshot = GameDataSnapshot & {discovery?: GameDataDomainPlan}
 type SyncAdapter = Omit<GameDataAdapter, "read" | "mutation"> & {
   read(ctx: GameDataContext): Promise<SyncSnapshot>
@@ -49,7 +51,7 @@ type SyncAdapter = Omit<GameDataAdapter, "read" | "mutation"> & {
 
 // Sync uses indexed discovery rather than the diagnostic's known-key view. Never give two adapters the same writes.
 export function syncAdaptersFor(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   deployment: DeploymentRegistry,
   block: number
 ): SyncAdapter[] {
@@ -156,7 +158,18 @@ export async function buildGameDataPlan(
   const plan: GameDataPlan = {limits, domains: [], operations: [], blockedReasons: []}
   let changed = 0,
     removals = 0
-  for (const adapter of adapters) {
+  const snapshots = await mapConcurrent(adapters, concurrentDomains, async (adapter) => {
+    if (defer) return
+    progress?.(`Reading ${adapter.domain}: ${adapter.scope}`)
+    try {
+      return await adapter.read(ctx)
+    } catch (error) {
+      // RPC errors can include credentials and unstable request IDs. Do not persist them in review files.
+      const detail = error instanceof ConfigurationReadError ? error.message : "read error"
+      progress?.(`Failed to read ${adapter.domain} (${detail})`)
+    }
+  })
+  for (const [index, adapter] of adapters.entries()) {
     const {domain, scope, contract} = adapter
     const report: DomainReport = {
       domain,
@@ -168,14 +181,9 @@ export async function buildGameDataPlan(
     }
     plan.domains.push(report)
     if (defer) continue
-    progress?.(`Reading ${domain}: ${scope}`)
-    let snapshot: SyncSnapshot
-    try {
-      snapshot = await adapter.read(ctx)
-    } catch (error) {
+    const snapshot = snapshots[index]
+    if (!snapshot) {
       report.status = "unreadable"
-      // RPC errors can include credentials and unstable request IDs. Do not persist them in review files.
-      progress?.(`Failed to read ${domain} (${error instanceof Error ? error.name : "read error"})`)
       plan.blockedReasons.push(`${domain}: failed to read configured state at the observation block`)
       continue
     }
@@ -232,11 +240,10 @@ export async function verifyGameData(
   plan: GameDataPlan,
   adapters: SyncAdapter[] = adaptersFor(ctx.deployment)
 ): Promise<number> {
-  let verified = 0
-  for (const report of plan.domains) {
-    if (report.status !== "available") continue
+  const counts = await mapConcurrent(plan.domains, concurrentDomains, async (report) => {
+    if (report.status !== "available") return 0
     const operations = plan.operations.filter((op) => op.domain === report.domain)
-    if (!operations.length && !report.completeness) continue
+    if (!operations.length && !report.completeness) return 0
     const adapter = adapters.find((a) => a.domain === report.domain)
     if (!adapter) throw new Error(`Missing postcondition adapter: ${report.domain}`)
     const {current, discovery} = await adapter.read(ctx)
@@ -244,16 +251,17 @@ export async function verifyGameData(
     // Undo the simulated writes in the observation, then compare the whole scoped set. This also verifies
     // a partial remainder without assuming that pending Safe calls have already executed.
     const byKey = new Map(report.changes.map((c) => [c.key, c]))
-    for (const key of new Set(operations.map(({resource}) => resource))) {
+    const keys = new Set(operations.map(({resource}) => resource))
+    for (const key of keys) {
       const change = byKey.get(key)!
       if ((current[key] ?? null) !== change.after)
         throw new Error(`Game-data postcondition failed: ${report.domain}/${key}`)
       if (change.before === null) delete current[key]
       else current[key] = change.before
-      verified++
     }
     if (digest(current) !== report.currentHash)
       throw new Error(`Unexpected change to ${report.domain} outside the reviewed records`)
-  }
-  return verified
+    return keys.size
+  })
+  return counts.reduce((total, count) => total + count, 0)
 }

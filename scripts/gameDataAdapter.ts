@@ -1,7 +1,7 @@
 import {Interface, JsonRpcProvider} from "ethers"
 import {loadDeploymentInterface} from "./deploymentArtifacts"
 import type {ContractName, DeploymentRegistry} from "./deploymentRegistry"
-import type {ReconciliationAction} from "./reconciliation"
+import {mapConcurrent, type ReconciliationAction} from "./reconciliation"
 
 export interface GameDataContext {
   deployment: DeploymentRegistry
@@ -51,33 +51,31 @@ export function gameDataInterface(contract: ContractName): Interface {
   return abi
 }
 
-// Issue bounded batches, not one request per round-trip or thousands of concurrent calls.
-async function map<T, R>(values: readonly T[], fn: (value: T) => Promise<R>): Promise<R[]> {
-  const result: R[] = []
-  for (let i = 0; i < values.length; i += 16) result.push(...(await Promise.all(values.slice(i, i + 16).map(fn))))
-  return result
-}
-
 export function gameDataContext(
-  provider: JsonRpcProvider,
+  provider: Pick<JsonRpcProvider, "call">,
   deployment: DeploymentRegistry,
   blockTag: number
 ): GameDataContext {
+  // Whole-table reads (e.g. territories and their MMRs) can serve multiple domains at this block.
+  const tables = new Map<string, Promise<string>>()
   async function read(contract: ContractName, method: string, args: readonly unknown[] = []) {
     const abi = gameDataInterface(contract)
     const data = abi.encodeFunctionData(method, args)
-    const raw = await provider.call({to: deployment.contracts[contract].address, blockTag, data})
-    const result = abi.decodeFunctionResult(method, raw)
+    const to = deployment.contracts[contract].address
+    const key = `${to}:${data}`
+    const raw = tables.get(key) ?? provider.call({to, blockTag, data, customData: method})
+    if (!args.length) tables.set(key, raw)
+    const result = abi.decodeFunctionResult(method, await raw)
     return result.length === 1 ? result[0] : result
   }
   return {
     deployment,
     read,
-    map,
+    map: (values, fn) => mapConcurrent(values, 16, fn),
     async scan(contract, method, prefix = [], end = 65536) {
       const starts = Array.from({length: Math.ceil(end / 1024)}, (_, i) => i * 1024)
       return (
-        await map(starts, async (start) => {
+        await mapConcurrent(starts, 16, async (start) => {
           const ids: bigint[] = await read(contract, method, [...prefix, start, Math.min(end, start + 1024)])
           return Array.from(ids, Number)
         })

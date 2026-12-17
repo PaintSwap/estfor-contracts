@@ -51,6 +51,10 @@ function fixture(
     async read(name, method, args) {
       assert.equal(name, contract)
       assert.equal(args?.length, 1)
+      if (method === "getItems") {
+        const items = (args![0] as number[]).map((id) => records.get(id)!.getItem)
+        return abi.decodeFunctionResult(method, abi.encodeFunctionResult(method, [items]))[0]
+      }
       const record = records.get(Number(args![0]))
       assert.ok(record && Object.prototype.hasOwnProperty.call(record, method), `Unexpected ${method}(${args})`)
       return abi.decodeFunctionResult(method, abi.encodeFunctionResult(method, [record[method]]))[0]
@@ -108,6 +112,14 @@ describe("canonical item definitions", () => {
   const adapter = adapterFor("items")
   const context = (records: ReadonlyMap<number, Record<string, unknown>>) =>
     fixture("itemNFT", "getItemTokenIds", itemAbi, records)
+
+  it("rejects a short definition batch instead of pairing items with the wrong URIs", async () => {
+    const ctx = context(new Map(allItems.slice(0, 2).map((item) => [item.tokenId, itemRecord(item)])))
+    const {read} = ctx
+    ctx.read = async (name, method, args) =>
+      method === "getItems" ? [itemRecord(allItems[1]).getItem] : read(name, method, args)
+    await assert.rejects(adapter.read(ctx), /getItems returned 1 items for 2 IDs/)
+  })
 
   it("matches all fresh definitions against unwrapped item structs and raw URIs", async () => {
     const {desired, current} = await adapter.read(

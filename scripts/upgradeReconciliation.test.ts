@@ -7,7 +7,7 @@ import {AbiCoder, Interface, JsonRpcProvider, Wallet, getAddress, getCreateAddre
 import {loadArtifactFingerprint, loadImplementationCreationCode, prepareCandidateArtifacts} from "./deploymentArtifacts"
 import deploymentArtifacts = require("./deploymentArtifacts")
 import {loadDeploymentRegistry} from "./deploymentRegistry"
-import {layoutFile, recordVerifiedLayouts, validateDeployedStorage} from "./deploymentStorage"
+import {layoutFile, recordVerifiedLayouts, validateArchive, validateDeployedStorage} from "./deploymentStorage"
 import {buildUpgradePlan, deployUpgradeCandidates, readCandidateJournal} from "./upgradeReconciliation"
 import type {UpgradeInventoryInput} from "./upgradeReconciliation"
 import type {ProposerFunding} from "./deploymentFunding"
@@ -103,6 +103,13 @@ describe("implementation upgrade reconciliation", function () {
     assert.equal(unknown.operations.length, 0)
   })
 
+  it("requires an annotated reference even when the build contains other upgradeable contracts", () => {
+    assert.throws(
+      () => validateArchive("contracts/ItemNFTLibrary.sol:ItemNFTLibrary"),
+      /does not specify what contract it upgrades from/
+    )
+  })
+
   it("checks the deployed layout separately for every target, even with the same candidate build", async () => {
     const bazaar = "0xb16fbc5251Da4c4beADC685406ed2b2c5Fa5f1a8"
     const secondBook = "0x3610D2cBe6C67A9c74FFc3098428E2891b0F679E"
@@ -110,7 +117,14 @@ describe("implementation upgrade reconciliation", function () {
     const plan = (implementationAddress: string) =>
       buildUpgradePlan(provider, deployment, 1, [{...book, implementationAddress}], {deployerAddress: deployer})
 
-    assert.deepEqual((await plan(secondBook)).blockedReasons, [])
+    const compatible = await plan(secondBook)
+    assert.deepEqual(compatible.blockedReasons, [])
+    const {validation} = compatible.candidates[0]
+    assert.equal(validation.status, "passed")
+    const {output} = validation
+    assert.match(output, /upgrades from contracts\/old\/OrderBookV\d+\.sol:OrderBookV\d+/)
+    assert.ok(output.includes(`Deployed storage ${secondBook}`))
+    assert.doesNotMatch(output, /contracts\/Clans\/Clans.sol/)
     const incompatible = await plan(bazaar)
     assert.deepEqual(incompatible.operations, [])
     assert.match(incompatible.validationFailures[0].output, /_activityPoints/)

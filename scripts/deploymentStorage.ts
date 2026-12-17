@@ -6,41 +6,112 @@ import {
   assertStorageUpgradeSafe,
   getContractVersion,
   getStorageLayout,
-  solcInputOutputDecoder,
-  validate,
+  UpgradeableContractErrorReport,
   type ManifestData,
   type StorageLayout,
-  type ValidationRunData,
 } from "@openzeppelin/upgrades-core"
+import {getContractReports} from "@openzeppelin/upgrades-core/dist/cli/validate/contract-report"
+import {findContract, ReferenceContractNotFound} from "@openzeppelin/upgrades-core/dist/cli/validate/find-contract"
+import {withCliDefaults} from "@openzeppelin/upgrades-core/dist/cli/validate/validate-upgrade-safety"
+import {
+  validateBuildInfoContracts,
+  type SourceContract,
+} from "@openzeppelin/upgrades-core/dist/cli/validate/validations"
+import {convertToWarnings} from "@openzeppelin/upgrades-core/dist/validate/run"
 import {writeDeploymentJson} from "./deploymentPromotion"
 import type {UpgradeCandidate} from "./upgradeReconciliation"
 
 const root = resolve(__dirname, "..")
-const builds = new Map<string, ValidationRunData>()
+const builds = new Map<string, SourceContract[]>()
 type BuildProfiles = Record<string, Record<string, {path: string; build_id: string}>>
+type ForgeCache = Record<string, {artifacts: Record<string, BuildProfiles>}>
 type Candidate = Pick<UpgradeCandidate, "fullyQualifiedName" | "creationCodeHash" | "constructorData" | "contractName">
 
-// BankFactory embeds the canonical BeaconProxy, while other candidates use the address-linked build.
-function candidateLayout(candidate: Candidate): StorageLayout {
-  const canonical = candidate.contractName === "bankFactory"
+// Use the pinned OpenZeppelin CLI's validation and report stages separately. The top-level
+// validateUpgradeSafety function reads and validates the entire build on every call.
+function buildContracts(buildRoot: string, id: string) {
+  const file = join(buildRoot, "out/build-info", `${id}.json`)
+  let contracts = builds.get(file)
+  if (!contracts) {
+    const {input, output, solcVersion} = JSON.parse(readFileSync(file, "utf8"))
+    const selections = Object.values<Record<string, string[]>>(input.settings.outputSelection)
+    if (!solcVersion || !selections.length || selections.some((s) => !s["*"]?.includes("storageLayout")))
+      throw new Error(`Expected a full build with storage layouts: ${id}`)
+    contracts = validateBuildInfoContracts([{input, output, solcVersion, dirShortName: "build-info"}])
+    builds.set(file, contracts)
+  }
+  return contracts
+}
+
+function currentBuild(fullyQualifiedName: string, canonical: boolean) {
   const buildRoot = canonical ? root : join(root, "cache-foundry/reconciliation")
   const cachePath = join(buildRoot, canonical ? "cache-foundry" : "cache", "solidity-files-cache.json")
-  const [source, name] = candidate.fullyQualifiedName.split(":")
-  const cache = JSON.parse(readFileSync(cachePath, "utf8"))
-  const versions: BuildProfiles = cache.files[source]?.artifacts[name] ?? {}
+  const [source, name] = fullyQualifiedName.split(":")
+  const files: ForgeCache = JSON.parse(readFileSync(cachePath, "utf8")).files
+  const versions = files[source]?.artifacts[name] ?? {}
   const matches = Object.values(versions)
     .flatMap(Object.values)
     .filter(({path}) => path === `${basename(source)}/${name}.json`)
-  if (matches.length !== 1) throw new Error(`Expected one current build for ${candidate.fullyQualifiedName}`)
-  const file = join(buildRoot, "out/build-info", `${matches[0].build_id}.json`)
-  let run = builds.get(file)
-  if (!run) {
-    const {input, output, solcVersion} = JSON.parse(readFileSync(file, "utf8"))
-    run = validate(output, solcInputOutputDecoder(input, output), solcVersion, input)
-    builds.set(file, run)
+  if (matches.length !== 1) throw new Error(`Expected one current build for ${fullyQualifiedName}`)
+  return {
+    files,
+    contracts: buildContracts(buildRoot, matches[0].build_id),
+    artifactPath: join(buildRoot, "out", matches[0].path),
   }
+}
+
+export function validateArchive(fullyQualifiedName: string): string {
+  const {files, contracts} = currentBuild(fullyQualifiedName, true)
+  const options = withCliDefaults({
+    requireReference: true,
+    unsafeAllow:
+      fullyQualifiedName === "contracts/Bridge/Bridge.sol:Bridge"
+        ? ["external-library-linking", "constructor", "state-variable-immutable"]
+        : ["external-library-linking"],
+  })
+  function reportFor(sources: SourceContract[]) {
+    const dictionary = {"": sources}
+    const contract = findContract(fullyQualifiedName, undefined, dictionary, true)
+    const [report] = getContractReports(dictionary, options, {contract})
+    if (!report.ok) throw new Error(report.explain(false))
+    // OpenZeppelin logs warnings separately from the report. Keep the candidate's warnings
+    // in its review hash without copying every unrelated reinitializer note in the build.
+    const run = contract.validationData
+    const warnings = [fullyQualifiedName, ...run[fullyQualifiedName].inherit]
+      .flatMap((name) => run[name].errors)
+      .filter(({kind}) => convertToWarnings.includes(kind) || options.unsafeAllow.includes(kind))
+    return [
+      report.explain(false),
+      ...warnings.map((warning) => {
+        const reason = options.unsafeAllow.includes(warning.kind) ? `unsafeAllow.${warning.kind}` : "Warning"
+        return `${reason}: ${new UpgradeableContractErrorReport([warning]).explain(false)}`
+      }),
+    ].join("\n")
+  }
+  try {
+    return reportFor(contracts)
+  } catch (error) {
+    // Incremental Foundry builds can put the annotated reference in a separate compilation.
+    if (!(error instanceof ReferenceContractNotFound) || error.origin !== fullyQualifiedName) throw error
+    const name = error.reference.split(":").pop()!
+    const ids = new Set(
+      Object.values(files).flatMap(({artifacts}) =>
+        Object.values(artifacts[name] ?? {})
+          .flatMap(Object.values)
+          .map(({build_id}) => build_id)
+      )
+    )
+    if (ids.size !== 1) throw new Error(`Expected one current build for reference ${error.reference}`)
+    return reportFor([...contracts, ...buildContracts(root, [...ids][0])])
+  }
+}
+
+// BankFactory embeds the canonical BeaconProxy, while other candidates use the address-linked build.
+function candidateLayout(candidate: Candidate): StorageLayout {
+  const {contracts, artifactPath} = currentBuild(candidate.fullyQualifiedName, candidate.contractName === "bankFactory")
+  const run = findContract(candidate.fullyQualifiedName, undefined, {"": contracts}, true).validationData
   const version = getContractVersion(run, candidate.fullyQualifiedName)
-  const artifact = JSON.parse(readFileSync(join(buildRoot, "out", matches[0].path), "utf8"))
+  const artifact = JSON.parse(readFileSync(artifactPath, "utf8"))
   const bytecode = artifact.bytecode.object
   if (
     keccak256(bytecode) !== `0x${version.withMetadata}` ||

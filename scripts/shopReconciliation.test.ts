@@ -9,6 +9,7 @@ import type {DeploymentRegistry} from "./deploymentRegistry"
 import {loadDeploymentRegistry} from "./deploymentRegistry"
 import {waitForAnvilTransaction} from "./deploymentSimulation"
 import {toRpcTransaction} from "./reconciliation"
+import {forkOverrides, reconciliationReader} from "./reconciliationReader"
 import type {ShopRecord} from "./shopReconciliation"
 import {
   SHOP_RECONCILIATION_ABI,
@@ -146,7 +147,7 @@ describe("Shop reconciliation", function () {
       },
     } as unknown as JsonRpcProvider
 
-    await verifyShopPostconditions(unexpectedProvider, deferShopPlanForUpgrade(deployment))
+    await verifyShopPostconditions(unexpectedProvider, deferShopPlanForUpgrade(deployment), 123)
     assert.equal(rpcCalls, 0)
   })
 
@@ -202,8 +203,21 @@ describe("Shop reconciliation", function () {
   })
 
   it("simulates on a pinned fork and reaches an empty second plan", async function () {
+    const {buyableItems} = getShopData("live")
+    const stale = Array.from({length: 65536}, (_, id) => id).find(
+      (id) => !buyableItems.some(({tokenId}) => tokenId === id)
+    )!
+    // The overlay must clear a nonzero slot and retain an untouched price from the base block.
+    await (await fixture.addBuyableItems([buyableItems[0], {tokenId: stale, price: 1n}])).wait()
     const block = await currentBlock(provider)
-    const plan = await buildShopPlan(provider, deployment, block)
+    const pinned = {number: block, hash: (await provider.getBlock(block))!.hash!}
+    const options = {allowRemovals: true}
+    const plan = await buildShopPlan(reconciliationReader(provider, pinned), deployment, block, options)
+    assert.deepEqual(plan, await buildShopPlan(provider, deployment, block, options))
+    assert.deepEqual(
+      plan.changes.buyableItems.remove.map(({tokenId}) => tokenId),
+      [stale]
+    )
     const forkPort = await freePort()
     const forkChild = spawn("anvil", [
       "--fork-url",
@@ -212,6 +226,8 @@ describe("Shop reconciliation", function () {
       String(block),
       "--chain-id",
       "31337",
+      "--accounts",
+      "0",
       "--port",
       String(forkPort),
       "--silent",
@@ -227,7 +243,19 @@ describe("Shop reconciliation", function () {
         const transactionHash = await forkProvider.send("eth_sendTransaction", [transaction])
         assert.equal((await waitForAnvilTransaction(forkProvider, transactionHash)).status, 1, operation.id)
       }
-      await verifyShopPostconditions(forkProvider, plan)
+      const reader = reconciliationReader(provider, pinned, await forkOverrides(forkProvider))
+      await verifyShopPostconditions(reader, plan, block)
+      await assert.rejects(verifyShopPostconditions(provider, plan, block), /postconditions failed/)
+      const hash = await forkProvider.send("eth_sendTransaction", [
+        {
+          from: plan.operations[0].caller,
+          to: plan.target,
+          data: fixture.interface.encodeFunctionData("removeItems", [[buyableItems[0].tokenId]]),
+        },
+      ])
+      assert.equal((await waitForAnvilTransaction(forkProvider, hash)).status, 1)
+      const drift = reconciliationReader(provider, pinned, await forkOverrides(forkProvider))
+      await assert.rejects(verifyShopPostconditions(drift, plan, block), /postconditions failed/)
     } finally {
       forkProvider.destroy()
       forkChild.kill("SIGTERM")

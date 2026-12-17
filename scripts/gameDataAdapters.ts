@@ -1,6 +1,7 @@
 import {AbiCoder, toBeHex} from "ethers"
 import {EstforConstants as C} from "@paintswap/estfor-definitions"
 import type {DeploymentRegistry, ContractName} from "./deploymentRegistry"
+import {mapConcurrent} from "./reconciliation"
 import type {
   GameDataAdapter,
   GameDataContext,
@@ -93,12 +94,11 @@ function keyed(
         )
       ),
     async read(ctx) {
-      const records: GameDataRecord[] = []
-      for (const id of await discover(ctx)) {
+      const records = await mapConcurrent(await discover(ctx), 16, async (id) => {
         const value: GameDataValue = {}
         for (const getter of Object.keys(getters)) value[getter] = ctx.value(getter, await ctx.call(getter, [id]))
-        records.push(row(id, value))
-      }
+        return row(id, value)
+      })
       return complete(records)
     },
     write(action, id, current) {
@@ -142,12 +142,11 @@ export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapte
             keys.add(`${address.toLowerCase()}:${functions[i].toLowerCase()}`)
           )
         }
-        const records = []
-        for (const key of keys) {
+        const records = await mapConcurrent([...keys], 16, async (key) => {
           const group = String(await ctx.call("functionToLimitGroup", key.split(":")))
-          if (group !== "0") records.push(row(key, {group}))
-        }
-        return {records, completeness}
+          return row(key, {group})
+        })
+        return {records: records.filter(({value}) => value.group !== "0"), completeness}
       },
       write: (action, key) => [
         call("setFunctionGroup", ...key.split(":"), action === "remove" ? 0 : selectors.get(key)),
@@ -415,43 +414,68 @@ export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapte
     )
   )
 
-  adapters.push(
-    keyed(
-      "base-pets",
-      "petNFT",
-      allBasePets,
-      "baseId",
-      {
-        getBasePetMetadata: (input) =>
-          slots(
-            input,
-            {
-              skillEnhancements: "skillEnhancement",
-              skillFixedMins: "skillFixedMin",
-              skillFixedMaxs: "skillFixedMax",
-              skillFixedIncrements: "skillFixedIncrement",
-              skillPercentageMins: "skillPercentageMin",
-              skillPercentageMaxs: "skillPercentageMax",
-              skillPercentageIncrements: "skillPercentageIncrement",
-              skillMinLevels: "skillMinLevel",
-            },
-            2
+  const pets = new Map(allBasePets.map((pet) => [String(pet.baseId), pet]))
+  adapters.push({
+    domain: "base-pets",
+    contract: "petNFT",
+    notes: [settlementNote],
+    desired: (ctx) =>
+      allBasePets.map((input) =>
+        row(input.baseId, {
+          getBasePetMetadata: ctx.value(
+            "getBasePetMetadata",
+            slots(
+              input,
+              {
+                skillEnhancements: "skillEnhancement",
+                skillFixedMins: "skillFixedMin",
+                skillFixedMaxs: "skillFixedMax",
+                skillFixedIncrements: "skillFixedIncrement",
+                skillPercentageMins: "skillPercentageMin",
+                skillPercentageMaxs: "skillPercentageMax",
+                skillPercentageIncrements: "skillPercentageIncrement",
+                skillMinLevels: "skillMinLevel",
+              },
+              2
+            )
           ),
-      },
-      (ctx) => ctx.scan("getBasePetIds", 16777216),
-      "addBasePets",
-      "editBasePets",
-      undefined,
-      (input, current) => {
-        if (
-          String(input.skillEnhancements[0]) !== current.value.getBasePetMetadata.skillEnhancement1 ||
-          String(input.skillEnhancements[1]) !== current.value.getBasePetMetadata.skillEnhancement2
-        ) {
-          throw new Error("Base pet enhancement skill pair is immutable")
+        })
+      ),
+    async read(ctx) {
+      const completeness = await discoveryStatus(ctx)
+      const count: bigint = await ctx.call("getBasePetCount")
+      const indexed = new Set(await ctx.index("getKnownBasePetIds", count))
+      if (BigInt(indexed.size) !== count) throw new Error("Invalid base pet index")
+      // Upgraded proxies can have configured pets that predate indexed writes.
+      const ids = [...new Set([...indexed, ...pets.keys()])]
+      const records = []
+      for (let i = 0; i < ids.length; i += 32) {
+        const page = ids.slice(i, i + 32)
+        const metadata = await ctx.call("getBasePetMetadataBatch", [page])
+        if (metadata.length !== page.length) throw new Error("Incomplete base pet metadata page")
+        for (const [j, id] of page.entries()) {
+          const value = ctx.value("getBasePetMetadata", metadata[j])
+          const exists = value.skillEnhancement1 !== "0"
+          if (exists !== indexed.has(id) && (completeness !== "incomplete" || !exists))
+            throw new Error(`Inconsistent base pet index for ${id}`)
+          if (exists) records.push(row(id, {getBasePetMetadata: value}))
         }
       }
-    )
-  )
+      return {records, completeness}
+    },
+    write(action, id, current) {
+      if (action === "remove") throw new Error("Removal is unsafe: existing gameplay references this definition")
+      const input = pets.get(id)!
+      if (
+        current &&
+        (String(input.skillEnhancements[0]) !== current.value.getBasePetMetadata.skillEnhancement1 ||
+          String(input.skillEnhancements[1]) !== current.value.getBasePetMetadata.skillEnhancement2)
+      ) {
+        throw new Error("Base pet enhancement skill pair is immutable")
+      }
+      return [call(action === "add" ? "addBasePets" : "editBasePets", [input])]
+    },
+  })
 
   adapters.push({
     domain: "xp-threshold-rewards",
@@ -804,10 +828,13 @@ export function gameDataAdapters(deployment: DeploymentRegistry): GameDataAdapte
         ...(await ctx.index("getKnownTokenIds", count)),
         ...allOrderBookTokenIdInfos.map((input) => String(input.tokenId)),
       ])
+      const tokens = await mapConcurrent([...keys], 16, async (id) => {
+        const [tick, info] = await Promise.all([ctx.call("getImmutableTick", [id]), ctx.call("getTokenIdInfo", [id])])
+        return {id, tick, value: ctx.value("getTokenIdInfo", info)}
+      })
       const records = []
-      for (const id of keys) {
-        immutableTicks.set(id, String(await ctx.call("getImmutableTick", [id])))
-        const value = ctx.value("getTokenIdInfo", await ctx.call("getTokenIdInfo", [id]))
+      for (const {id, tick, value} of tokens) {
+        immutableTicks.set(id, String(tick))
         if (value.tick !== "0" || value.minQuantity !== "0") records.push(row(id, value))
       }
       return {records, completeness: isComplete ? "complete" : "incomplete"}

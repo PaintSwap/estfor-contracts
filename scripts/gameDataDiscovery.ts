@@ -1,6 +1,6 @@
 import {Interface, JsonRpcProvider, ParamType} from "ethers"
 import type {ContractName} from "./deploymentRegistry"
-import type {ReconciliationOperation} from "./reconciliation"
+import {mapConcurrent, type ReconciliationOperation} from "./reconciliation"
 
 // Values at this boundary are ABI-shaped objects, normalized before entering a saved plan.
 export type GameDataValue = Record<string, any>
@@ -92,7 +92,7 @@ export function gameDataContext(
     abi,
     at: (address, iface) => gameDataContext(provider, address, blockTag, iface),
     async call(fn, args = []) {
-      const result = await provider.call({to: target, data: abi.encodeFunctionData(fn, args), blockTag})
+      const result = await provider.call({to: target, data: abi.encodeFunctionData(fn, args), blockTag, customData: fn})
       const values = abi.decodeFunctionResult(fn, result)
       return values.length === 1 ? values[0] : values
     },
@@ -102,17 +102,12 @@ export function gameDataContext(
       return projectGameData(outputs[0], value)
     },
     async scan(fn, end, prefix = []) {
-      const ids: string[] = []
-      for (let start = 0; start < end; start += 8192) {
-        const pages = await Promise.all(
-          Array.from({length: Math.min(8, Math.ceil((end - start) / 1024))}, (_, index) => {
-            const pageStart = start + index * 1024
-            return ctx.call(fn, [...prefix, pageStart, Math.min(end, pageStart + 1024)])
-          })
-        )
-        for (const page of pages) ids.push(...page.map(String))
-      }
-      return ids
+      const starts = Array.from({length: Math.ceil(end / 1024)}, (_, i) => i * 1024)
+      const pages = await mapConcurrent(starts, 32, async (start) => {
+        const ids: bigint[] = await ctx.call(fn, [...prefix, start, Math.min(end, start + 1024)])
+        return ids.map(String)
+      })
+      return pages.flat()
     },
     async index(fn, count) {
       const ids: string[] = []

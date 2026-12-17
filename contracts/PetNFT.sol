@@ -7,6 +7,8 @@ import {OwnableUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Own
 import {IERC2981, IERC165} from "@openzeppelin/contracts/interfaces/IERC2981.sol";
 import {IERC1155} from "@openzeppelin/contracts/token/ERC1155/IERC1155.sol";
 import {Strings} from "@openzeppelin/contracts/utils/Strings.sol";
+import {EnumerableSet} from "@openzeppelin/contracts/utils/structs/EnumerableSet.sol";
+import {IBasePetDiscovery, DiscoveryStatus} from "./interfaces/IReconciliationDiscovery.sol";
 
 import {AdminAccess} from "./AdminAccess.sol";
 import {RandomnessBeacon} from "./RandomnessBeacon.sol";
@@ -31,16 +33,18 @@ import {Pet, PetSkin, PetEnhancementType, BasePetMetadata} from "./globals/pets.
 // It does not use the standard OZ _balances for tracking, instead it packs the owner
 // into the pet struct and avoid updating multiple to/from balances using
 // SamWitchERC1155UpgradeableSinglePerToken is a custom OZ ERC1155 implementation that optimizes for token ids with singular amounts
-/// @custom:oz-upgrades-from PetNFTV2
+/// @custom:oz-upgrades-from PetNFTV3
 contract PetNFT is
   SamWitchERC1155UpgradeableSinglePerToken,
   UUPSUpgradeable,
   OwnableUpgradeable,
   IMarketplaceNFT,
-  IPetNFT
+  IPetNFT,
+  IBasePetDiscovery
 {
   using SkillLibrary for Skill;
   using BloomFilter for BloomFilter.Filter;
+  using EnumerableSet for EnumerableSet.UintSet;
 
   uint256 public constant MAX_STATE_READ_LENGTH = 1024;
 
@@ -80,6 +84,8 @@ contract PetNFT is
   address private _marketplaceAddress;
   mapping(address account => bool isApprovedMinter) private _minterApprovals;
   mapping(address account => bool isApprovedBurner) private _burnerApprovals;
+  EnumerableSet.UintSet private _basePetIds;
+  DiscoveryStatus public discoveryStatus;
 
   string private constant PET_NAME_LOWERCASE_PREFIX = "pet ";
 
@@ -158,6 +164,7 @@ contract PetNFT is
     _randomnessBeacon = randomnessBeacon;
     setEditNameCost(editNameCost);
     _bridge = bridge;
+    discoveryStatus = DiscoveryStatus.Complete;
   }
 
   function editPet(
@@ -584,6 +591,7 @@ contract PetNFT is
     _checkBasePet(basePetInput, 0);
     _checkBasePet(basePetInput, 1);
 
+    _basePetIds.add(basePetInput.baseId);
     _basePetMetadatas[basePetInput.baseId] = BasePetMetadata(
       basePetInput.description,
       basePetInput.tier,
@@ -674,6 +682,42 @@ contract PetNFT is
 
   function getBasePetMetadata(uint24 basePetId) external view returns (BasePetMetadata memory) {
     return _basePetMetadatas[basePetId];
+  }
+
+  function getBasePetMetadataBatch(uint24[] calldata ids) external view returns (BasePetMetadata[] memory records) {
+    require(ids.length <= MAX_STATE_READ_LENGTH, InvalidStateReadRange());
+    records = new BasePetMetadata[](ids.length);
+    for (uint256 i; i < ids.length; ++i) {
+      records[i] = _basePetMetadatas[ids[i]];
+    }
+  }
+
+  function getBasePetCount() external view returns (uint256) {
+    return _basePetIds.length();
+  }
+
+  function getKnownBasePetIds(uint256 start, uint256 end) external view returns (uint24[] memory ids) {
+    require(
+      start <= end && end <= _basePetIds.length() && end - start <= MAX_STATE_READ_LENGTH,
+      InvalidDiscoveryRange()
+    );
+    ids = new uint24[](end - start);
+    for (uint256 i; i < ids.length; ++i) {
+      ids[i] = uint24(_basePetIds.at(start + i));
+    }
+  }
+
+  function registerLegacyBasePetIds(uint24[] calldata ids) external onlyOwner {
+    for (uint256 i; i < ids.length; ++i) {
+      require(_basePetMetadatas[ids[i]].skillEnhancement1 != Skill.NONE, PetDoesNotExist());
+      _basePetIds.add(ids[i]);
+    }
+  }
+
+  function attestLegacyDiscovery(bytes32 evidenceHash) external onlyOwner {
+    require(discoveryStatus == DiscoveryStatus.Incomplete && evidenceHash != bytes32(0), InvalidDiscoveryAttestation());
+    discoveryStatus = DiscoveryStatus.LegacyAttested;
+    emit LegacyDiscoveryAttested(evidenceHash);
   }
 
   function getBasePetIds(

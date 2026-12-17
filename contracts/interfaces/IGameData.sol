@@ -97,6 +97,7 @@ interface IPetNFTGameData {
 
   function MAX_STATE_READ_LENGTH() external view returns (uint256);
   function getBasePetMetadata(uint24 basePetId) external view returns (BasePetMetadata memory);
+  function getBasePetMetadataBatch(uint24[] calldata ids) external view returns (BasePetMetadata[] memory);
   function getBasePetIds(uint256 startBasePetId, uint256 endBasePetId) external view returns (uint24[] memory);
 }
 

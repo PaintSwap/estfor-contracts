@@ -9,7 +9,7 @@ import {Contract, ContractFactory, JsonRpcProvider, ZeroAddress, type InterfaceA
 import {allBlackMarketItems, blackMarketCollection} from "./data/blackMarketItems"
 import {cosmeticInfos, cosmeticTokenIds} from "./data/cosmetics"
 import {loadDeploymentRegistry} from "./deploymentRegistry"
-import {gameDataContext, type GameDataContext} from "./gameDataAdapter"
+import {gameDataContext, gameDataInterface, type GameDataContext} from "./gameDataAdapter"
 import {
   adaptersFor,
   buildGameDataPlan,
@@ -68,6 +68,46 @@ it("reports deferred scopes without making planning or verification RPC calls", 
   assert.deepEqual(plan.blockedReasons, [])
   assert.equal(await verifyGameData(ctx, plan), 0)
   assert.equal(calls, 0)
+})
+
+it("shares a table read within an observation and reads fresh state at the next block", async () => {
+  const blocks: number[] = []
+  const provider = {
+    async call({blockTag}: {blockTag: number}) {
+      blocks.push(blockTag)
+      return gameDataInterface("clans").encodeFunctionResult("getTierIds", [blockTag === 123 ? [1] : [1, 2]])
+    },
+  } as unknown as JsonRpcProvider
+  const ctx = gameDataContext(provider, deployment, 123)
+  const read = (context: GameDataContext) => context.read("clans", "getTierIds").then((ids) => [...ids])
+  assert.deepEqual(await Promise.all([read(ctx), read(ctx)]), [[1n], [1n]])
+  assert.deepEqual(await read(gameDataContext(provider, deployment, 124)), [1n, 2n])
+  assert.deepEqual(blocks, [123, 124])
+})
+
+it("overlaps independent reads but reports unavailable domains in review order", async () => {
+  const ctx = gameDataContext({} as JsonRpcProvider, deployment, 123)
+  const finished: string[] = []
+  const adapters = ["first", "second"].map((domain) => ({
+    domain,
+    contract: "shop" as const,
+    scope: "test",
+    async read() {
+      if (domain === "first") await new Promise<void>((resolve) => setImmediate(resolve))
+      finished.push(domain)
+      throw new Error("RPC details must not reach the review")
+    },
+  }))
+  const plan = await buildGameDataPlan(ctx, false, DEFAULT_GAME_DATA_LIMITS, undefined, adapters)
+  assert.deepEqual(finished, ["second", "first"])
+  assert.deepEqual(
+    plan.domains.map(({domain}) => domain),
+    ["first", "second"]
+  )
+  assert.deepEqual(plan.blockedReasons, [
+    "first: failed to read configured state at the observation block",
+    "second: failed to read configured state at the observation block",
+  ])
 })
 
 it("ignores out-of-scope black-market state and blocks an unsupported currency change", async () => {

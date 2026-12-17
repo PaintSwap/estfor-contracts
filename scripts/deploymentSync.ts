@@ -15,6 +15,7 @@ import {
 import {DEFAULT_GAME_DATA_LIMITS} from "./gameDataReconciliation"
 import {DEFAULT_SHOP_LIMITS} from "./shopReconciliation"
 import {simulateDeploymentPlan} from "./deploymentSimulation"
+import {withReconciliationRpc} from "./reconciliationRpc"
 import {
   DEFAULT_SAFE_BATCH_LIMITS,
   allSafeOperationsExecuted,
@@ -255,12 +256,7 @@ function readRunPlans(outputRoot: string, deploymentId: string, chainId: number)
   return plans
 }
 
-async function syncDeployment(args: DeploymentSyncArgs): Promise<0 | 2> {
-  const syncStartedAt = Date.now()
-  const logProgress = (message: string) => {
-    const elapsedSeconds = ((Date.now() - syncStartedAt) / 1000).toFixed(1)
-    console.log(`[deployment:sync +${elapsedSeconds}s] ${message}`)
-  }
+function validateSyncArgs(args: DeploymentSyncArgs) {
   const {apply, resume: resumeRunId, deployment: deploymentId, plan: planPath, block: blockValue} = args
   if (apply && resumeRunId) throw new Error("Use either --apply or --resume, not both")
   if (!deploymentId) throw new Error("--deployment is required (for example, sonic-live or sonic-beta)")
@@ -278,13 +274,23 @@ async function syncDeployment(args: DeploymentSyncArgs): Promise<0 | 2> {
     : undefined
   if (apply && !reviewedPlanPath) throw new Error("--apply requires --plan <reviewed-plan.json>")
   if (!apply && planPath !== undefined) throw new Error("--plan is only valid with --apply")
-  const rpcUrl = process.env.RPC_URL ?? process.env.SONIC_RPC
-  if (!rpcUrl) throw new Error("RPC_URL or SONIC_RPC is required")
   const block = blockValue === undefined ? undefined : Number(blockValue)
   if (block !== undefined && (!Number.isSafeInteger(block) || block < 0))
     throw new Error("--block must be a non-negative integer")
   if (block !== undefined && reviewedPlanPath) throw new Error("--block cannot be combined with --apply or --resume")
+  return {args, reviewedPlanPath, block}
+}
 
+async function syncDeployment(
+  {args, reviewedPlanPath, block}: ReturnType<typeof validateSyncArgs>,
+  rpcUrl: string
+): Promise<0 | 2> {
+  const syncStartedAt = Date.now()
+  const logProgress = (message: string) => {
+    const elapsedSeconds = ((Date.now() - syncStartedAt) / 1000).toFixed(1)
+    console.log(`[deployment:sync +${elapsedSeconds}s] ${message}`)
+  }
+  const {apply, resume: resumeRunId, deployment: deploymentId} = args
   let deployment = loadDeploymentRegistry(deploymentId)
   const reviewedPlan = reviewedPlanPath
     ? readDeploymentPlan(reviewedPlanPath, deploymentId, deployment.chainId)
@@ -787,7 +793,10 @@ async function syncDeployment(args: DeploymentSyncArgs): Promise<0 | 2> {
 
 export async function runDeploymentSync(args: DeploymentSyncArgs): Promise<0 | 1 | 2> {
   try {
-    return await syncDeployment(args)
+    const validated = validateSyncArgs(args)
+    const upstream = process.env.RPC_URL ?? process.env.SONIC_RPC
+    if (!upstream) throw new Error("RPC_URL or SONIC_RPC is required")
+    return await withReconciliationRpc(upstream, (url) => syncDeployment(validated, url))
   } catch (error) {
     let message = error instanceof Error ? error.message : String(error)
     for (const name of ["RPC_URL", "SONIC_RPC", "PROPOSER_PRIVATE_KEY", "SAFE_API_KEY"]) {
